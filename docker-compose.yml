@@ -1,0 +1,56 @@
+services:
+  # ─── Servicio Ollama ──────────────────────────────────────
+  # Ejecuta el modelo LLaMA localmente y expone una API REST.
+  # En este TFG se asume ejecución en CPU con modelo cuantizado.
+  ollama:
+    image: ollama/ollama:latest
+    container_name: nmap-assistant-ollama
+    restart: unless-stopped
+    volumes:
+      - ollama-data:/root/.ollama
+    networks:
+      - nmap-assistant-net
+    # Puerto expuesto sólo en la red interna; no se publica al host
+    # por defecto para evitar exposición innecesaria.
+    expose:
+      - "11434"
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ─── Servicio de la aplicación ────────────────────────────
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: nmap-assistant-app
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+      - NMAP_ASSISTANT_MODEL=llama3:8b
+    volumes:
+      # Persistencia entre sesiones (logs, exportaciones, configuración)
+      - ./logs:/app/logs
+      - ./exports:/app/exports
+      - ./sessions:/app/sessions
+      - ./config:/app/config
+    networks:
+      - nmap-assistant-net
+    # Modo interactivo para la CLI
+    stdin_open: true
+    tty: true
+    # Para escaneos Nmap sobre redes externas al contenedor se podrá
+    # activar host networking mediante un perfil específico.
+
+networks:
+  nmap-assistant-net:
+    driver: bridge
+
+volumes:
+  ollama-data:
+    driver: local

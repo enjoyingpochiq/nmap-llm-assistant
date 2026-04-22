@@ -1,0 +1,64 @@
+# ─── Python ──────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+
+# Entornos virtuales
+.venv/
+venv/
+env/
+ENV/
+
+# ─── LaTeX (por si se trabaja la memoria en el mismo repo) ──
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.toc
+*.lof
+*.lot
+
+# ─── IDEs ───────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ─── Sistema operativo ──────────────────────────────────────
+.DS_Store
+Thumbs.db
+
+# ─── Docker / datos locales ─────────────────────────────────
+.ollama/
+ollama-data/
+
+# ─── Datos de la aplicación ─────────────────────────────────
+# Logs, historial persistido y exportaciones locales.
+logs/
+exports/
+sessions/
+*.log
+
+# Configuración de usuario (puede contener rutas absolutas)
+config/local.yaml
+.env
+.env.local
