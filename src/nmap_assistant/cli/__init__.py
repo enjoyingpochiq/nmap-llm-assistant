@@ -1,9 +1,11 @@
 """Interfaz de línea de comandos (CLI).
 
-Punto único de contacto entre el usuario y el sistema. Recibe las instrucciones
-en lenguaje natural y presenta las respuestas del sistema (comandos generados,
-resúmenes interpretados, sugerencias). Gestiona además el flujo del aviso legal
-inicial (CU-05) y el modo de configuración (CU-06).
-
-Pendiente de implementación en iteración 6.
+Punto único de contacto entre el usuario y el sistema. En la iteración 2
+implementa el bucle interactivo básico. En iteraciones posteriores se
+añadirán el aviso legal (CU-05), modo de configuración (CU-06), modo
+dry-run (CU-03), consulta de historial (CU-02) y exportación (CU-04).
 """
+
+from nmap_assistant.cli.interactive import InteractiveCLI
+
+__all__ = ["InteractiveCLI"]
