@@ -1,13 +1,22 @@
 """Cliente para la API de Ollama.
 
-En la iteración 2 se añade el método ``generate_command`` que envía una
-instrucción del usuario al modelo y recupera el comando Nmap propuesto.
+Notas de implementación:
+
+- Se utiliza ``httpx`` directamente en lugar del cliente de la biblioteca
+  ``ollama`` para tener control explícito sobre los timeouts y evitar el
+  problema observado en ``ollama>=0.4`` donde la segunda llamada
+  consecutiva con el mismo cliente puede quedar bloqueada
+  indefinidamente cuando la conexión keep-alive queda en estado inválido.
+
+- Cada llamada se realiza con timeout explícito y, ante una respuesta
+  problemática, se reabre la conexión.
 """
 
 from __future__ import annotations
 
-import ollama
-from ollama import ResponseError
+import json
+
+import httpx
 
 from nmap_assistant.llm.prompts import SYSTEM_PROMPT_GENERATE, build_generation_prompt
 
@@ -20,6 +29,10 @@ class OllamaGenerationError(Exception):
     """Error durante la generación de la respuesta del modelo."""
 
 
+class OllamaTimeoutError(OllamaGenerationError):
+    """La inferencia ha superado el timeout configurado."""
+
+
 class OllamaClient:
     """Cliente para la API REST de Ollama.
 
@@ -28,6 +41,12 @@ class OllamaClient:
         model: Nombre del modelo a utilizar.
         temperature: Temperatura de muestreo. Para generación de comandos
             interesa un valor bajo (más determinista).
+        request_timeout: Timeout total para una petición de generación,
+            en segundos. La inferencia en CPU con LLaMA 3 8B puede tardar
+            entre 30 y 90 segundos por respuesta, por lo que este valor
+            debe ser generoso.
+        keep_alive: Cuánto tiempo mantiene Ollama el modelo en memoria tras
+            la última petición. Acelera las llamadas siguientes.
     """
 
     def __init__(
@@ -35,41 +54,76 @@ class OllamaClient:
         host: str,
         model: str,
         temperature: float = 0.1,
+        request_timeout: float = 180.0,
+        keep_alive: str = "10m",
     ) -> None:
-        self.host = host
+        self.host = host.rstrip("/")
         self.model = model
         self.temperature = temperature
-        self._client = ollama.Client(host=host)
+        self.request_timeout = request_timeout
+        self.keep_alive = keep_alive
+
+    # ─── Utilidades internas ─────────────────────────────────
+    def _post(self, path: str, payload: dict, timeout: float) -> dict:
+        """Realiza una petición POST a la API de Ollama.
+
+        Cada llamada usa un cliente httpx nuevo. La sobrecarga es mínima
+        en comparación con la inferencia y evita problemas de conexiones
+        keep-alive bloqueadas tras una llamada larga.
+        """
+        url = f"{self.host}{path}"
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                response = client.post(url, json=payload)
+                response.raise_for_status()
+                return response.json()
+        except httpx.TimeoutException as e:
+            raise OllamaTimeoutError(
+                f"La petición a Ollama ha excedido el timeout de "
+                f"{timeout:.0f}s. La inferencia en CPU puede ser lenta; "
+                f"considera aumentar el timeout o usar un modelo más pequeño."
+            ) from e
+        except httpx.ConnectError as e:
+            raise OllamaConnectionError(
+                f"No se puede conectar con Ollama en {self.host}: {e}"
+            ) from e
+        except httpx.HTTPStatusError as e:
+            # Error del servidor: modelo no disponible, parámetros erróneos, etc.
+            detail = ""
+            try:
+                detail = e.response.json().get("error", "")
+            except (json.JSONDecodeError, ValueError):
+                detail = e.response.text
+            raise OllamaGenerationError(
+                f"Error del servidor Ollama (HTTP {e.response.status_code}): "
+                f"{detail}"
+            ) from e
+        except httpx.HTTPError as e:
+            raise OllamaConnectionError(f"Error HTTP inesperado: {e}") from e
 
     # ─── Health check ────────────────────────────────────────
     def health_check(self) -> str:
-        """Verifica que el servicio Ollama está disponible.
+        """Verifica que el servicio Ollama está disponible y el modelo cargado.
 
         Returns:
             La respuesta del modelo a un prompt mínimo.
 
         Raises:
             OllamaConnectionError: Si no se puede contactar con Ollama.
+            OllamaGenerationError: Si el modelo no está disponible.
         """
-        try:
-            response = self._client.generate(
-                model=self.model,
-                prompt="Responde con una sola palabra: OK",
-                options={"num_predict": 10},
-            )
-        except ConnectionError as e:
-            raise OllamaConnectionError(
-                f"No se puede conectar con Ollama en {self.host}: {e}"
-            ) from e
-        except ResponseError as e:
-            raise OllamaConnectionError(
-                f"Error del modelo '{self.model}': {e}. "
-                "¿Has descargado el modelo con 'make pull-model'?"
-            ) from e
-        except Exception as e:  # noqa: BLE001
-            raise OllamaConnectionError(f"Error inesperado: {e}") from e
-
-        return response.get("response", "").strip()
+        payload = {
+            "model": self.model,
+            "prompt": "Responde con una sola palabra: OK",
+            "stream": False,
+            "keep_alive": self.keep_alive,
+            "options": {"num_predict": 10},
+        }
+        # Health check: timeout más generoso porque incluye la carga inicial
+        # del modelo en memoria, que en CPU puede tardar varios minutos la
+        # primera vez.
+        data = self._post("/api/generate", payload, timeout=600.0)
+        return data.get("response", "").strip()
 
     # ─── Generación de comando ───────────────────────────────
     def generate_command(self, user_instruction: str) -> str:
@@ -79,32 +133,24 @@ class OllamaClient:
             user_instruction: Instrucción del usuario.
 
         Returns:
-            La respuesta del modelo, ya recortada. Puede ser un comando Nmap
-            válido, la cadena ``INVALID`` si el modelo no ha podido inferir
-            una intención legítima, o cualquier otra salida que el validador
-            posterior se encargará de rechazar.
+            La respuesta del modelo, ya recortada.
 
         Raises:
             OllamaGenerationError: Si la llamada al modelo falla.
+            OllamaTimeoutError: Si la inferencia supera el timeout.
         """
         prompt = build_generation_prompt(user_instruction)
-
-        try:
-            response = self._client.generate(
-                model=self.model,
-                system=SYSTEM_PROMPT_GENERATE,
-                prompt=prompt,
-                options={
-                    "temperature": self.temperature,
-                    "num_predict": 200,
-                    # Detener la generación al primer salto de línea para
-                    # forzar respuestas de una sola línea.
-                    "stop": ["\n"],
-                },
-            )
-        except (ConnectionError, ResponseError) as e:
-            raise OllamaGenerationError(
-                f"Error al generar el comando: {e}"
-            ) from e
-
-        return response.get("response", "").strip()
+        payload = {
+            "model": self.model,
+            "system": SYSTEM_PROMPT_GENERATE,
+            "prompt": prompt,
+            "stream": False,
+            "keep_alive": self.keep_alive,
+            "options": {
+                "temperature": self.temperature,
+                "num_predict": 200,
+                "stop": ["\n"],
+            },
+        }
+        data = self._post("/api/generate", payload, timeout=self.request_timeout)
+        return data.get("response", "").strip()
