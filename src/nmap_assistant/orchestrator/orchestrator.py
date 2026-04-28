@@ -71,34 +71,67 @@ class Orchestrator:
         self._validator = validator
         self._executor = executor
 
+    def generate(self, instruction: str) -> tuple[str, ValidationResult | None, str]:
+        """Genera y valida un comando a partir de una instrucción.
+
+        Args:
+            instruction: Instrucción del usuario.
+
+        Returns:
+            Tupla (raw_command, validation, error_message). Si la generación
+            falla, raw_command está vacío, validation es None y error_message
+            describe el fallo. Si supera la generación, validation contiene
+            el veredicto del validador.
+        """
+        try:
+            raw_command = self._llm.generate_command(instruction)
+        except OllamaGenerationError as e:
+            return ("", None, str(e))
+
+        validation = self._validator.validate(raw_command)
+        return (raw_command, validation, "")
+
+    def execute(self, validation: ValidationResult) -> ExecutionResult:
+        """Ejecuta un comando previamente validado.
+
+        Args:
+            validation: Resultado de la validación. Debe ser válido.
+
+        Returns:
+            ExecutionResult con la salida del escaneo.
+        """
+        if not validation.is_valid or validation.argv is None:
+            raise ValueError("execute() requiere una validación exitosa.")
+        return self._executor.execute(validation.argv)
+
     def run_scan(
         self,
         instruction: str,
         confirm: "callable[[ValidationResult], bool]",
     ) -> ScanRecord:
-        """Ejecuta el ciclo completo de un escaneo.
+        """Ejecuta el ciclo completo de un escaneo (atajo).
+
+        Útil para tests y para usos no interactivos. La CLI interactiva usa
+        ``generate`` y ``execute`` por separado para poder mostrar mensajes
+        de progreso adecuados a cada fase.
 
         Args:
             instruction: Instrucción del usuario en lenguaje natural.
             confirm: Callback que recibe el resultado de la validación y
-                devuelve True si el usuario confirma la ejecución, False si
-                la rechaza. Permite desacoplar el orquestador de la CLI.
+                devuelve True si el usuario confirma la ejecución.
 
         Returns:
             ScanRecord con el resultado del flujo.
         """
-        # ── Paso 1: generación ──
-        try:
-            raw_command = self._llm.generate_command(instruction)
-        except OllamaGenerationError as e:
+        raw_command, validation, error = self.generate(instruction)
+
+        if validation is None:
             return ScanRecord(
                 instruction=instruction,
                 outcome=ScanOutcome.GENERATION_FAILED,
-                error_message=str(e),
+                error_message=error,
             )
 
-        # ── Paso 2: validación ──
-        validation = self._validator.validate(raw_command)
         if not validation.is_valid:
             return ScanRecord(
                 instruction=instruction,
@@ -108,7 +141,6 @@ class Orchestrator:
                 error_message=validation.message,
             )
 
-        # ── Paso 3: confirmación del usuario ──
         if not confirm(validation):
             return ScanRecord(
                 instruction=instruction,
@@ -117,10 +149,7 @@ class Orchestrator:
                 validation=validation,
             )
 
-        # ── Paso 4: ejecución ──
-        assert validation.argv is not None  # garantizado por is_valid
-        execution = self._executor.execute(validation.argv)
-
+        execution = self.execute(validation)
         return ScanRecord(
             instruction=instruction,
             outcome=ScanOutcome.EXECUTED,

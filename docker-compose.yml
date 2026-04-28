@@ -1,19 +1,21 @@
 services:
   # ─── Servicio Ollama ──────────────────────────────────────
   # Ejecuta el modelo LLaMA localmente y expone una API REST.
-  # En este TFG se asume ejecución en CPU con modelo cuantizado.
+  # Se publica el puerto 11434 al host porque el contenedor de la app
+  # usa host networking (necesario para que Nmap pueda escanear la red
+  # real del host) y por tanto no comparte la red bridge interna de
+  # Docker Compose.
   ollama:
     image: ollama/ollama:latest
     container_name: nmap-assistant-ollama
     restart: unless-stopped
     volumes:
       - ollama-data:/root/.ollama
-    networks:
-      - nmap-assistant-net
-    # Puerto expuesto sólo en la red interna; no se publica al host
-    # por defecto para evitar exposición innecesaria.
-    expose:
-      - "11434"
+    ports:
+      # Expone Ollama en el host únicamente en la interfaz local (127.0.0.1)
+      # para que el contenedor de la app pueda alcanzarlo, sin abrirlo a la
+      # red externa.
+      - "127.0.0.1:11434:11434"
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 10s
@@ -22,34 +24,39 @@ services:
       start_period: 30s
 
   # ─── Servicio de la aplicación ────────────────────────────
+  # Usa network_mode: host para que los escaneos de Nmap se ejecuten
+  # contra la red real del host. Esto significa que el contenedor
+  # comparte la pila de red de la máquina anfitriona y, por tanto:
+  #   - 127.0.0.1 dentro del contenedor = la propia máquina Kali.
+  #   - Nmap puede escanear cualquier IP de la red local del host.
+  #   - Ollama se accede a través de localhost:11434 (publicado por
+  #     el servicio ollama).
+  #
+  # Capacidades concedidas para que Nmap pueda usar sockets raw
+  # (necesario para -sS, -sU, -O). Sin ellas, Nmap recurre a TCP
+  # connect scan (-sT), más ruidoso y menos versátil.
   app:
     build:
       context: .
       dockerfile: docker/Dockerfile
     container_name: nmap-assistant-app
+    network_mode: host
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
     depends_on:
       ollama:
         condition: service_healthy
     environment:
-      - OLLAMA_HOST=http://ollama:11434
+      - OLLAMA_HOST=http://localhost:11434
       - NMAP_ASSISTANT_MODEL=llama3:8b
     volumes:
-      # Persistencia entre sesiones (logs, exportaciones, configuración)
       - ./logs:/app/logs
       - ./exports:/app/exports
       - ./sessions:/app/sessions
       - ./config:/app/config
-    networks:
-      - nmap-assistant-net
-    # Modo interactivo para la CLI
     stdin_open: true
     tty: true
-    # Para escaneos Nmap sobre redes externas al contenedor se podrá
-    # activar host networking mediante un perfil específico.
-
-networks:
-  nmap-assistant-net:
-    driver: bridge
 
 volumes:
   ollama-data:
