@@ -12,6 +12,16 @@ todo momento qué está haciendo el sistema:
 
 from __future__ import annotations
 
+# Import readline para que input() procese correctamente Backspace,
+# flechas de cursor e historial. El módulo se activa simplemente al
+# importarlo. Si el binario de Python no está enlazado contra libreadline
+# (caso raro en imágenes mínimas), el import puede fallar; en ese caso
+# el sistema sigue funcionando aunque sin edición avanzada.
+try:
+    import readline  # noqa: F401
+except ImportError:  # pragma: no cover
+    pass
+
 from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt

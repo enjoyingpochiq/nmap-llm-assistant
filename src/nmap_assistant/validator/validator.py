@@ -119,6 +119,20 @@ class CommandValidator:
                 message=f"El comando no se puede parsear: {e}.",
             )
 
+        # ── Marcador INVALID también si aparece como token ──
+        # El modelo a veces responde "nmap INVALID" o similar en lugar de
+        # devolver únicamente "INVALID". Se trata como rechazo equivalente.
+        if any(tok.upper() == "INVALID" for tok in argv):
+            return ValidationResult(
+                is_valid=False,
+                command=cmd,
+                reason=RejectionReason.INVALID_MARKER,
+                message=(
+                    "El modelo ha incluido el marcador INVALID en la respuesta. "
+                    "No se ha podido inferir una intención legítima de escaneo."
+                ),
+            )
+
         # ── Debe empezar exactamente por nmap ──
         if not argv or argv[0] != "nmap":
             return ValidationResult(
