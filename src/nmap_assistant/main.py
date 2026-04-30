@@ -1,9 +1,4 @@
-"""Punto de entrada principal del asistente.
-
-En la iteración 2 verifica la conectividad con Ollama, construye los
-componentes principales (LLM, validador, ejecutor, orquestador) y arranca
-la sesión interactiva.
-"""
+"""Punto de entrada principal del asistente."""
 
 from __future__ import annotations
 
@@ -13,6 +8,7 @@ import sys
 from rich.console import Console
 
 from nmap_assistant.cli import InteractiveCLI
+from nmap_assistant.config import load_config
 from nmap_assistant.executor import NmapExecutor
 from nmap_assistant.llm import OllamaClient, OllamaConnectionError
 from nmap_assistant.orchestrator import Orchestrator
@@ -22,15 +18,19 @@ console = Console()
 
 
 def main() -> int:
-    """Punto de entrada del CLI.
-
-    Returns:
-        Código de salida: 0 en caso de éxito, 1 en caso de error.
-    """
+    """Punto de entrada del CLI."""
     host = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
     model = os.environ.get("NMAP_ASSISTANT_MODEL", "llama3:8b")
 
-    # ── Health check antes de arrancar la sesión ──
+    # ── Configuración de seguridad ──
+    config = load_config()
+    console.print(
+        f"[dim]Configuración cargada: "
+        f"{len(config.allowed_flags)} flags permitidos, "
+        f"{len(config.allowed_networks)} redes autorizadas.[/dim]"
+    )
+
+    # ── Health check ──
     console.print(f"[dim]Conectando a Ollama en {host} (modelo: {model})...[/dim]")
     llm_client = OllamaClient(host=host, model=model)
     try:
@@ -44,12 +44,13 @@ def main() -> int:
         return 1
 
     # ── Construcción de los componentes ──
-    validator = CommandValidator()
+    validator = CommandValidator(config=config)
     executor = NmapExecutor()
     orchestrator = Orchestrator(
         llm_client=llm_client,
         validator=validator,
         executor=executor,
+        config=config,
     )
 
     # ── Sesión interactiva ──

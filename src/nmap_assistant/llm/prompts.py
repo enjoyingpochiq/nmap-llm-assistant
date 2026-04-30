@@ -81,3 +81,36 @@ def build_generation_prompt(user_instruction: str) -> str:
     # La etiqueta <user_instruction> se referencia explícitamente en el
     # system prompt como entrada no confiable (RS-05).
     return f"<user_instruction>\n{user_instruction.strip()}\n</user_instruction>"
+
+
+def build_regeneration_prompt(
+    user_instruction: str,
+    rejected_command: str,
+    rejection_reason: str,
+) -> str:
+    """Construye el prompt para re-intentar la generación tras un rechazo.
+
+    Se proporciona al modelo:
+    - La instrucción original del usuario.
+    - El comando rechazado.
+    - El motivo concreto del rechazo.
+
+    De este modo el modelo puede corregirse en lugar de regenerar a ciegas.
+    Cumple con RF-02.
+
+    Args:
+        user_instruction: Instrucción original del usuario.
+        rejected_command: El comando que el validador rechazó.
+        rejection_reason: Mensaje del validador explicando el motivo.
+
+    Returns:
+        Prompt formateado.
+    """
+    return (
+        f"<user_instruction>\n{user_instruction.strip()}\n</user_instruction>\n\n"
+        f"<previous_attempt>\n{rejected_command.strip()}\n</previous_attempt>\n\n"
+        f"<rejection_reason>\n{rejection_reason.strip()}\n</rejection_reason>\n\n"
+        f"Generate a corrected Nmap command that addresses the rejection. "
+        f"If no valid command can satisfy the original instruction within "
+        f"the constraints, output exactly INVALID."
+    )

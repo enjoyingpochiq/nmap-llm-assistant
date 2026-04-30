@@ -1,0 +1,116 @@
+"""Carga y persistencia de la configuración desde YAML.
+
+Si el fichero de configuración no existe, se crea uno con valores por
+defecto. El usuario puede editarlo para ampliar la lista blanca de flags,
+añadir redes autorizadas, ajustar el rate limiting, etc.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import yaml
+
+from nmap_assistant.config.model import SecurityConfig
+
+_DEFAULT_CONFIG_PATH = Path("/app/config/security.yaml")
+
+_DEFAULT_YAML_TEMPLATE = """\
+# Configuración de seguridad de nmap-llm-assistant.
+# Edita este fichero para personalizar las restricciones del sistema.
+# Tras modificarlo, reinicia la aplicación para que los cambios surtan efecto.
+
+# Flags adicionales que se permiten más allá de la lista blanca por defecto.
+# La lista por defecto cubre los escaneos más comunes (-sS, -sV, -O, -A,
+# -F, -p-, etc.). Añade aquí flags adicionales si necesitas funcionalidad
+# avanzada. Ten en cuenta los riesgos de cada flag antes de añadirlo.
+extra_allowed_flags: []
+
+# Redes adicionales (en formato CIDR) que se autorizan a escanear, además
+# de las redes privadas RFC 1918, loopback y link-local que están
+# permitidas por defecto.
+# Ejemplo:
+#   - "203.0.113.0/24"   # Tu rango público asignado
+extra_allowed_networks: []
+
+# Si es true, el sistema acepta escaneos contra IPs públicas arbitrarias
+# sin pedir confirmación adicional. NO RECOMENDADO: el escaneo no
+# autorizado de redes públicas puede ser ilegal.
+allow_public_targets: false
+
+# Categorías adicionales de scripts NSE permitidas. Por defecto se
+# permiten safe, default, discovery, version y auth. Las categorías
+# intrusive, exploit, vuln, dos y brute deben habilitarse aquí
+# explícitamente si las necesitas.
+extra_allowed_nse_categories: []
+
+# Intervalo mínimo en segundos entre dos escaneos consecutivos (RS-08).
+# 0 desactiva el rate limiting.
+rate_limit_seconds: 5.0
+
+# Número máximo de intentos de re-generación cuando el validador rechaza
+# un comando generado por el LLM (RF-02).
+max_regeneration_attempts: 3
+"""
+
+
+logger = logging.getLogger(__name__)
+
+
+def load_config(path: Path | None = None) -> SecurityConfig:
+    """Carga la configuración desde un fichero YAML.
+
+    Si el fichero no existe, se genera uno con los valores por defecto en
+    la ruta indicada y se devuelve la configuración por defecto.
+
+    Args:
+        path: Ruta al fichero de configuración. Si es None, se usa la
+            ruta por defecto (/app/config/security.yaml).
+
+    Returns:
+        Instancia de SecurityConfig con los valores cargados o por defecto.
+    """
+    config_path = path or _DEFAULT_CONFIG_PATH
+
+    if not config_path.exists():
+        _write_default_config(config_path)
+        logger.info("Generado fichero de configuración por defecto en %s", config_path)
+        return SecurityConfig()
+
+    try:
+        with config_path.open("r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+    except (OSError, yaml.YAMLError) as e:
+        logger.warning("No se ha podido leer %s: %s. Usando valores por defecto.",
+                       config_path, e)
+        return SecurityConfig()
+
+    return _parse_config(data)
+
+
+def _parse_config(data: dict) -> SecurityConfig:
+    """Construye SecurityConfig a partir del diccionario cargado del YAML.
+
+    Tolera campos ausentes o erróneos; en ese caso aplica el valor por
+    defecto y registra un aviso.
+    """
+    return SecurityConfig(
+        extra_allowed_flags=frozenset(data.get("extra_allowed_flags") or []),
+        extra_allowed_networks=tuple(data.get("extra_allowed_networks") or []),
+        allow_public_targets=bool(data.get("allow_public_targets", False)),
+        extra_allowed_nse_categories=frozenset(
+            data.get("extra_allowed_nse_categories") or []
+        ),
+        rate_limit_seconds=float(data.get("rate_limit_seconds", 5.0)),
+        max_regeneration_attempts=int(data.get("max_regeneration_attempts", 3)),
+    )
+
+
+def _write_default_config(path: Path) -> None:
+    """Escribe el fichero de configuración por defecto.
+
+    Crea los directorios padre si no existen.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_DEFAULT_YAML_TEMPLATE, encoding="utf-8")

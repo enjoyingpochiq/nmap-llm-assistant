@@ -18,7 +18,11 @@ import json
 
 import httpx
 
-from nmap_assistant.llm.prompts import SYSTEM_PROMPT_GENERATE, build_generation_prompt
+from nmap_assistant.llm.prompts import (
+    SYSTEM_PROMPT_GENERATE,
+    build_generation_prompt,
+    build_regeneration_prompt,
+)
 
 
 class OllamaConnectionError(Exception):
@@ -140,6 +144,34 @@ class OllamaClient:
             OllamaTimeoutError: Si la inferencia supera el timeout.
         """
         prompt = build_generation_prompt(user_instruction)
+        return self._invoke_generate(prompt)
+
+    def regenerate_command(
+        self,
+        user_instruction: str,
+        rejected_command: str,
+        rejection_reason: str,
+    ) -> str:
+        """Reintenta la generación tras un rechazo del validador.
+
+        Cumple RF-02: el modelo recibe la instrucción original, el comando
+        rechazado y el motivo del rechazo, y produce un comando corregido.
+
+        Args:
+            user_instruction: Instrucción original del usuario.
+            rejected_command: Comando rechazado por el validador.
+            rejection_reason: Motivo del rechazo.
+
+        Returns:
+            La nueva respuesta del modelo.
+        """
+        prompt = build_regeneration_prompt(
+            user_instruction, rejected_command, rejection_reason
+        )
+        return self._invoke_generate(prompt)
+
+    def _invoke_generate(self, prompt: str) -> str:
+        """Llamada compartida a /api/generate con el system prompt configurado."""
         payload = {
             "model": self.model,
             "system": SYSTEM_PROMPT_GENERATE,

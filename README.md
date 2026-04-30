@@ -15,69 +15,67 @@ resultados.
 
 - Docker y Docker Compose
 - Sistema operativo Linux (probado en Kali)
-- 8 GB de RAM como mínimo (el modelo LLaMA 3 8B cuantizado se ejecuta en CPU)
+- 8 GB de RAM como mínimo (LLaMA 3 8B cuantizado se ejecuta en CPU)
 
 ## Puesta en marcha
 
 ```bash
-# Levantar los contenedores (app + Ollama)
-make up
-
-# Descargar el modelo (primera ejecución, requiere conexión)
-make pull-model
-
-# Acceder al CLI interactivo
-make shell
-
-# Detener los contenedores
-make down
+make up                  # Levantar contenedores
+make pull-model          # Descargar el modelo
+make shell               # Acceder al CLI interactivo
+make down                # Detener
 ```
 
-Una vez en el CLI, escribe instrucciones como:
+## Configuración de seguridad
 
-```
-> escanea los puertos comunes de 192.168.1.1
-> detecta el sistema operativo del host 10.0.0.5
-> escaneo sigiloso completo de 192.168.1.0/24
-```
+La primera vez que se arranca el sistema se genera un fichero
+`config/security.yaml` con valores por defecto. Puedes editarlo para
+personalizar:
 
-El sistema te mostrará el comando Nmap generado, te pedirá confirmación y
-ejecutará el escaneo si lo apruebas.
+- `extra_allowed_flags`: flags Nmap adicionales más allá de la whitelist
+  por defecto.
+- `extra_allowed_networks`: redes (CIDR) adicionales que se pueden
+  escanear, además de RFC 1918 + loopback + link-local.
+- `allow_public_targets`: permitir IPs públicas sin confirmación
+  adicional (NO recomendado).
+- `extra_allowed_nse_categories`: habilitar categorías NSE peligrosas
+  (`intrusive`, `exploit`, `vuln`, `dos`, `brute`).
+- `rate_limit_seconds`: intervalo mínimo entre escaneos consecutivos.
+- `max_regeneration_attempts`: número de re-intentos cuando el
+  validador rechaza un comando.
+
+Tras editar el fichero, reinicia la aplicación.
 
 ## Arquitectura
 
-El sistema se organiza en los siguientes módulos:
-
-- `cli/` — Interfaz interactiva.
-- `orchestrator/` — Coordinación del flujo de operación.
-- `llm/` — Comunicación con Ollama para generación e interpretación.
-- `validator/` — Validación sintáctica, de *flags* y de rangos de IP.
-- `executor/` — Ejecución de Nmap.
-- `history/` — Registro de operaciones (pendiente).
-- `export/` — Exportación de resultados (pendiente).
-- `config/` — Parámetros de seguridad configurables (pendiente).
+- `cli/` — Interfaz interactiva con `rich`.
+- `orchestrator/` — Coordinación, ciclo de re-generación y rate limiting.
+- `llm/` — Comunicación con Ollama, generación e interpretación.
+- `validator/` — Cuatro capas: sintáctica, lista blanca de flags,
+  validación de objetivos, riesgo y privilegios.
+- `executor/` — Ejecución de Nmap con `subprocess`.
+- `config/` — Carga de configuración YAML con defaults.
+- `history/` — Pendiente (iteración 5).
+- `export/` — Pendiente (iteración 6).
 
 ## Estado del desarrollo
 
 - [x] **Iteración 1:** Esqueleto e infraestructura Docker.
 - [x] **Iteración 2:** Núcleo funcional (generación → validación → ejecución).
-- [ ] **Iteración 3:** Validador completo (lista blanca, rangos, riesgo).
+- [x] **Iteración 3:** Validador completo, ciclo de re-generación, rate limiting, configuración.
 - [ ] **Iteración 4:** Interpretación de resultados y sugerencias.
 - [ ] **Iteración 5:** Historial y contexto conversacional.
-- [ ] **Iteración 6:** Aviso legal, configuración, dry-run, exportación.
-- [ ] **Iteración 7:** Rate limiting, enmascaramiento de logs, pruebas finales.
+- [ ] **Iteración 6:** Aviso legal, configuración via CLI, dry-run, exportación.
+- [ ] **Iteración 7:** Enmascaramiento de logs, pruebas finales.
 
 ## Desarrollo
 
 ```bash
-# Instalación local con dependencias de desarrollo
-make install-dev
-
-# Ejecutar los tests
-make test
-
-# Comprobar el código con ruff
-make lint
+make install-dev         # Instala el paquete con dependencias de desarrollo
+make test                # Ejecuta los tests
+make test-cov            # Tests con cobertura
+make lint                # Comprueba el código con ruff
+make format              # Formatea con ruff
 ```
 
 ## Licencia
