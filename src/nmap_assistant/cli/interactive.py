@@ -22,6 +22,7 @@ from rich.prompt import Confirm, Prompt
 from rich.syntax import Syntax
 
 from nmap_assistant.executor import ExecutionResult
+from nmap_assistant.llm import Interpretation, Severity
 from nmap_assistant.orchestrator import GenerationOutcome, Orchestrator
 from nmap_assistant.validator import RiskLevel, ValidationResult
 
@@ -113,6 +114,26 @@ class InteractiveCLI:
             execution = self._orchestrator.execute(validation)
 
         self._present_execution(execution)
+
+        # ── Fase 4: interpretación (sólo si hay salida útil) ──
+        if execution.stdout.strip():
+            self._console.print(
+                "\n[dim]Interpretando los resultados con el LLM...[/dim]"
+            )
+            with self._console.status(
+                "[cyan]Generando resumen e indicaciones...[/cyan]",
+                spinner="dots",
+            ):
+                interpretation, interp_error = self._orchestrator.interpret(
+                    instruction, execution
+                )
+            if interpretation is not None:
+                self._present_interpretation(interpretation)
+            elif interp_error:
+                self._console.print(
+                    f"[dim yellow]No se pudo generar interpretación: "
+                    f"{interp_error}[/dim yellow]"
+                )
 
     # ─── Mostrar trazas del ciclo de re-generación ───────────
     def _show_regeneration_trace(self, generation: GenerationOutcome) -> None:
@@ -207,11 +228,16 @@ class InteractiveCLI:
             generation.attempts[-1].raw_command if generation.attempts else ""
         )
         n_attempts = len(generation.attempts)
-        title = (
-            "[bold yellow]Comando rechazado por el validador[/bold yellow]"
-            if n_attempts == 1
-            else f"[bold yellow]Re-generación agotada ({n_attempts} intentos)[/bold yellow]"
-        )
+        if n_attempts == 1:
+            title = "[bold yellow]Comando rechazado por el validador[/bold yellow]"
+        else:
+            # 1 intento inicial + (n-1) re-generaciones.
+            n_regens = n_attempts - 1
+            title = (
+                f"[bold yellow]Re-generación agotada "
+                f"(1 intento inicial + {n_regens} re-generaciones)"
+                f"[/bold yellow]"
+            )
         self._console.print(
             Panel(
                 f"[yellow]Última salida del modelo:[/yellow] [dim]{last_command}[/dim]\n\n"
@@ -241,6 +267,70 @@ class InteractiveCLI:
             body += f"\n\n[dim]stderr:[/dim] {execution.stderr}"
 
         self._console.print(Panel(body, title=title, border_style=border))
+
+    # ─── Presentación de la interpretación (RF-05, RF-06) ────
+    def _present_interpretation(self, interpretation: Interpretation) -> None:
+        """Muestra el resumen, hallazgos y sugerencias del escaneo."""
+        # ── Resumen ──
+        if interpretation.is_fallback:
+            self._console.print(
+                Panel(
+                    f"[yellow]No se pudo procesar la respuesta del modelo "
+                    f"como JSON estructurado. Texto bruto:[/yellow]\n\n"
+                    f"{interpretation.summary}",
+                    title="[bold yellow]Resumen (formato no estructurado)[/bold yellow]",
+                    border_style="yellow",
+                )
+            )
+            return
+
+        sections: list[str] = [interpretation.summary]
+
+        # ── Hallazgos ──
+        if interpretation.findings:
+            sections.append("\n[bold]Hallazgos:[/bold]")
+            for finding in interpretation.findings:
+                color = self._severity_color(finding.severity)
+                label = self._severity_label(finding.severity)
+                line = (
+                    f"  [{color}]●[/{color}] [bold]{finding.what}[/bold] "
+                    f"[{color}]({label})[/{color}]"
+                )
+                if finding.why_matters:
+                    line += f"\n     [dim]{finding.why_matters}[/dim]"
+                sections.append(line)
+
+        # ── Sugerencias ──
+        if interpretation.suggestions:
+            sections.append("\n[bold]Sugerencias:[/bold]")
+            for sug in interpretation.suggestions:
+                sections.append(f"  → {sug}")
+
+        self._console.print(
+            Panel(
+                "\n".join(sections),
+                title="[bold cyan]Interpretación[/bold cyan]",
+                border_style="cyan",
+            )
+        )
+
+    @staticmethod
+    def _severity_color(severity: Severity) -> str:
+        return {
+            Severity.INFO: "blue",
+            Severity.LOW: "green",
+            Severity.MEDIUM: "yellow",
+            Severity.HIGH: "red",
+        }[severity]
+
+    @staticmethod
+    def _severity_label(severity: Severity) -> str:
+        return {
+            Severity.INFO: "info",
+            Severity.LOW: "bajo",
+            Severity.MEDIUM: "medio",
+            Severity.HIGH: "alto",
+        }[severity]
 
     # ─── Bienvenida ──────────────────────────────────────────
     def _print_welcome(self) -> None:

@@ -18,9 +18,12 @@ import json
 
 import httpx
 
+from nmap_assistant.llm.interpretation import Interpretation, parse_interpretation
 from nmap_assistant.llm.prompts import (
     SYSTEM_PROMPT_GENERATE,
+    SYSTEM_PROMPT_INTERPRET,
     build_generation_prompt,
+    build_interpretation_prompt,
     build_regeneration_prompt,
 )
 
@@ -186,3 +189,50 @@ class OllamaClient:
         }
         data = self._post("/api/generate", payload, timeout=self.request_timeout)
         return data.get("response", "").strip()
+
+    # ─── Interpretación de resultados ────────────────────────
+    def interpret_results(
+        self,
+        user_instruction: str,
+        command: str,
+        nmap_output: str,
+    ) -> Interpretation:
+        """Genera una interpretación en lenguaje natural de la salida de Nmap.
+
+        Cubre RF-05 (resumen interpretado) y RF-06 (sugerencias de acciones
+        complementarias). Usa un system prompt distinto del de generación
+        de comandos: en español y orientado a producir JSON estructurado.
+
+        Args:
+            user_instruction: Instrucción original del usuario.
+            command: Comando Nmap que se ejecutó.
+            nmap_output: Salida bruta de Nmap (stdout).
+
+        Returns:
+            Una Interpretation con resumen, hallazgos y sugerencias. Si el
+            modelo devuelve algo que no se puede parsear como JSON, se
+            devuelve una Interpretation con ``is_fallback=True``.
+
+        Raises:
+            OllamaGenerationError: Si la llamada al modelo falla.
+            OllamaTimeoutError: Si la inferencia supera el timeout.
+        """
+        prompt = build_interpretation_prompt(user_instruction, command, nmap_output)
+        # Para la interpretación necesitamos respuesta multi-línea (JSON
+        # con varias claves), por lo que NO usamos stop=["\n"]. Subimos
+        # también num_predict porque el JSON es más largo que un comando.
+        payload = {
+            "model": self.model,
+            "system": SYSTEM_PROMPT_INTERPRET,
+            "prompt": prompt,
+            "stream": False,
+            "keep_alive": self.keep_alive,
+            "format": "json",  # Ollama: fuerza salida JSON cuando el modelo lo soporta.
+            "options": {
+                "temperature": self.temperature,
+                "num_predict": 1024,
+            },
+        }
+        data = self._post("/api/generate", payload, timeout=self.request_timeout)
+        raw = data.get("response", "").strip()
+        return parse_interpretation(raw)

@@ -21,6 +21,10 @@ def main() -> int:
     """Punto de entrada del CLI."""
     host = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
     model = os.environ.get("NMAP_ASSISTANT_MODEL", "llama3:8b")
+    # Timeout en segundos para la ejecución de Nmap. Por defecto 10 minutos,
+    # suficiente para escaneos -p- en redes locales pero no excesivamente
+    # largo para cuelgues. Configurable mediante NMAP_ASSISTANT_TIMEOUT.
+    nmap_timeout = float(os.environ.get("NMAP_ASSISTANT_TIMEOUT", "600"))
 
     # ── Configuración de seguridad ──
     config = load_config()
@@ -45,7 +49,7 @@ def main() -> int:
 
     # ── Construcción de los componentes ──
     validator = CommandValidator(config=config)
-    executor = NmapExecutor()
+    executor = NmapExecutor(default_timeout=nmap_timeout)
     orchestrator = Orchestrator(
         llm_client=llm_client,
         validator=validator,

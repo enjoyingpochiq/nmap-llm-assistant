@@ -63,7 +63,7 @@ Tras editar el fichero, reinicia la aplicación.
 - [x] **Iteración 1:** Esqueleto e infraestructura Docker.
 - [x] **Iteración 2:** Núcleo funcional (generación → validación → ejecución).
 - [x] **Iteración 3:** Validador completo, ciclo de re-generación, rate limiting, configuración.
-- [ ] **Iteración 4:** Interpretación de resultados y sugerencias.
+- [x] **Iteración 4:** Interpretación de resultados y sugerencias (RF-05, RF-06).
 - [ ] **Iteración 5:** Historial y contexto conversacional.
 - [ ] **Iteración 6:** Aviso legal, configuración via CLI, dry-run, exportación.
 - [ ] **Iteración 7:** Enmascaramiento de logs, pruebas finales.

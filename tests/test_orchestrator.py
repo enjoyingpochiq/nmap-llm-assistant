@@ -8,7 +8,11 @@ import pytest
 
 from nmap_assistant.config import SecurityConfig
 from nmap_assistant.executor import ExecutionResult
-from nmap_assistant.llm import OllamaGenerationError
+from nmap_assistant.llm import (
+    Interpretation,
+    OllamaGenerationError,
+    Severity,
+)
 from nmap_assistant.orchestrator import Orchestrator, ScanOutcome
 from nmap_assistant.validator import CommandValidator
 
@@ -28,7 +32,15 @@ def fake_executor() -> MagicMock:
 
 @pytest.fixture
 def fake_llm() -> MagicMock:
-    return MagicMock()
+    llm = MagicMock()
+    # Por defecto la interpretación devuelve algo razonable; los tests
+    # individuales pueden sobrescribirlo si lo necesitan.
+    llm.interpret_results.return_value = Interpretation(
+        summary="Host activo.",
+        findings=[],
+        suggestions=["Considera usar -sV para detectar versiones."],
+    )
+    return llm
 
 
 @pytest.fixture
@@ -221,3 +233,92 @@ class TestErrorPaths:
 
         assert record.outcome == ScanOutcome.REJECTED_BY_USER
         fake_executor.execute.assert_not_called()
+
+
+# ─── Interpretación ──────────────────────────────────────────
+class TestInterpretation:
+    """RF-05 + RF-06: tras la ejecución, se interpreta la salida."""
+
+    def test_interpretation_called_after_successful_execution(
+        self,
+        orchestrator: Orchestrator,
+        fake_llm: MagicMock,
+    ) -> None:
+        fake_llm.generate_command.return_value = "nmap 192.168.1.1"
+
+        record = orchestrator.run_scan(
+            instruction="scan 192.168.1.1",
+            confirm=lambda _: True,
+        )
+
+        assert record.outcome == ScanOutcome.EXECUTED
+        assert record.interpretation is not None
+        assert record.interpretation.summary == "Host activo."
+        fake_llm.interpret_results.assert_called_once()
+
+    def test_interpretation_skipped_when_no_stdout(
+        self,
+        orchestrator: Orchestrator,
+        fake_llm: MagicMock,
+        fake_executor: MagicMock,
+    ) -> None:
+        # Reescribimos la respuesta del ejecutor para que no devuelva stdout
+        fake_executor.execute.return_value = ExecutionResult(
+            command="nmap 192.168.1.1",
+            argv=["nmap", "192.168.1.1"],
+            return_code=1,
+            stdout="",
+            stderr="Error",
+        )
+        fake_llm.generate_command.return_value = "nmap 192.168.1.1"
+
+        record = orchestrator.run_scan(
+            instruction="scan 192.168.1.1",
+            confirm=lambda _: True,
+        )
+
+        assert record.interpretation is None
+        assert record.interpretation_error
+        fake_llm.interpret_results.assert_not_called()
+
+    def test_interpretation_failure_does_not_break_scan(
+        self,
+        orchestrator: Orchestrator,
+        fake_llm: MagicMock,
+    ) -> None:
+        fake_llm.generate_command.return_value = "nmap 192.168.1.1"
+        fake_llm.interpret_results.side_effect = OllamaGenerationError(
+            "interpretation timeout"
+        )
+
+        record = orchestrator.run_scan(
+            instruction="scan 192.168.1.1",
+            confirm=lambda _: True,
+        )
+
+        # El escaneo se considera ejecutado a pesar de fallar la interpretación.
+        assert record.outcome == ScanOutcome.EXECUTED
+        assert record.interpretation is None
+        assert "timeout" in record.interpretation_error
+
+    def test_interpretation_severity_propagates(
+        self,
+        orchestrator: Orchestrator,
+        fake_llm: MagicMock,
+    ) -> None:
+        from nmap_assistant.llm import Finding
+
+        fake_llm.generate_command.return_value = "nmap 192.168.1.1"
+        fake_llm.interpret_results.return_value = Interpretation(
+            summary="x",
+            findings=[Finding(what="puerto 22", why_matters="ssh", severity=Severity.HIGH)],
+            suggestions=[],
+        )
+
+        record = orchestrator.run_scan(
+            instruction="scan 192.168.1.1",
+            confirm=lambda _: True,
+        )
+
+        assert record.interpretation is not None
+        assert record.interpretation.findings[0].severity == Severity.HIGH

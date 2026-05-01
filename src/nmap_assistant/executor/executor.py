@@ -64,7 +64,7 @@ class NmapExecutor:
             en cada llamada a ``execute``.
     """
 
-    def __init__(self, default_timeout: float = 300.0) -> None:
+    def __init__(self, default_timeout: float = 600.0) -> None:
         self.default_timeout = default_timeout
 
     def execute(

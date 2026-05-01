@@ -6,6 +6,7 @@ Coordina los componentes del sistema y aplica las políticas transversales:
 - Rate limiting entre escaneos consecutivos (RS-08).
 - Manejo del caso especial de IPs públicas (RS-03), que pueden autorizarse
   bajo demanda.
+- Interpretación de resultados tras ejecución exitosa (RF-05, RF-06).
 """
 
 from __future__ import annotations
@@ -16,7 +17,11 @@ from enum import Enum
 
 from nmap_assistant.config import SecurityConfig
 from nmap_assistant.executor import ExecutionResult, NmapExecutor
-from nmap_assistant.llm import OllamaClient, OllamaGenerationError
+from nmap_assistant.llm import (
+    Interpretation,
+    OllamaClient,
+    OllamaGenerationError,
+)
 from nmap_assistant.validator import (
     CommandValidator,
     RejectionReason,
@@ -74,6 +79,8 @@ class ScanRecord:
     outcome: ScanOutcome
     generation: GenerationOutcome = field(default_factory=GenerationOutcome)
     execution: ExecutionResult | None = None
+    interpretation: Interpretation | None = None
+    interpretation_error: str = ""
     error_message: str = ""
 
 
@@ -216,6 +223,42 @@ class Orchestrator:
         self._last_scan_time = time.monotonic()
         return result
 
+    # ─── Interpretación ──────────────────────────────────────
+    def interpret(
+        self,
+        instruction: str,
+        execution: ExecutionResult,
+    ) -> tuple[Interpretation | None, str]:
+        """Genera una interpretación de la salida del escaneo.
+
+        Sólo se invoca tras una ejecución exitosa (incluyendo casos
+        parciales como interrupción o timeout en los que sí hay salida
+        bruta utilizable).
+
+        Args:
+            instruction: Instrucción original del usuario, como contexto.
+            execution: Resultado de la ejecución de Nmap.
+
+        Returns:
+            Tupla (interpretation, error_message). Si la llamada al LLM
+            falla, interpretation es None y error_message describe el
+            fallo. Si tiene éxito, error_message es vacía.
+        """
+        # Si no hay salida que interpretar, no llamamos al LLM.
+        if not execution.stdout.strip():
+            return (None, "El escaneo no produjo salida que interpretar.")
+
+        try:
+            interpretation = self._llm.interpret_results(
+                user_instruction=instruction,
+                command=execution.command,
+                nmap_output=execution.stdout,
+            )
+        except OllamaGenerationError as e:
+            return (None, str(e))
+
+        return (interpretation, "")
+
     def _enforce_rate_limit(self) -> None:
         """Espera hasta que haya transcurrido el intervalo mínimo (RS-08)."""
         if self._config.rate_limit_seconds <= 0:
@@ -291,9 +334,12 @@ class Orchestrator:
             )
 
         execution = self.execute(validation)
+        interpretation, interp_error = self.interpret(instruction, execution)
         return ScanRecord(
             instruction=instruction,
             outcome=ScanOutcome.EXECUTED,
             generation=generation,
             execution=execution,
+            interpretation=interpretation,
+            interpretation_error=interp_error,
         )
