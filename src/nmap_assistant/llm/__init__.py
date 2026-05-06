@@ -1,11 +1,4 @@
-"""Módulo de interacción con el LLM.
-
-Encapsula toda la comunicación con Ollama y gestiona la construcción de
-prompts para las dos operaciones del sistema:
-
-- Generación de comandos Nmap a partir de instrucciones en lenguaje natural.
-- Interpretación de la salida de Nmap en lenguaje natural (RF-05, RF-06).
-"""
+"""Módulo de interacción con el LLM."""
 
 from nmap_assistant.llm.client import (
     OllamaClient,
@@ -13,6 +6,7 @@ from nmap_assistant.llm.client import (
     OllamaGenerationError,
     OllamaTimeoutError,
 )
+from nmap_assistant.llm.context import ContextBuilder
 from nmap_assistant.llm.interpretation import (
     Finding,
     Interpretation,
@@ -21,6 +15,7 @@ from nmap_assistant.llm.interpretation import (
 )
 
 __all__ = [
+    "ContextBuilder",
     "Finding",
     "Interpretation",
     "OllamaClient",

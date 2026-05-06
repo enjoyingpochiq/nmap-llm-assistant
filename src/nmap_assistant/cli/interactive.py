@@ -20,10 +20,17 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.syntax import Syntax
+from rich.table import Table
 
 from nmap_assistant.executor import ExecutionResult
+from nmap_assistant.history import EntryStatus, HistoryEntry
 from nmap_assistant.llm import Interpretation, Severity
-from nmap_assistant.orchestrator import GenerationOutcome, Orchestrator
+from nmap_assistant.orchestrator import (
+    GenerationOutcome,
+    Orchestrator,
+    ScanOutcome,
+    ScanRecord,
+)
 from nmap_assistant.validator import RiskLevel, ValidationResult
 
 
@@ -55,7 +62,108 @@ class InteractiveCLI:
                 self._console.print("[dim]Sesión finalizada.[/dim]")
                 return
 
+            # Comandos especiales del CLI (empiezan por ':')
+            if instruction.startswith(":"):
+                self._handle_meta_command(instruction)
+                continue
+
             self._handle_instruction(instruction)
+
+    # ─── Comandos especiales ─────────────────────────────────
+    def _handle_meta_command(self, command: str) -> None:
+        """Procesa comandos de la CLI que no se envían al LLM."""
+        cmd = command.lower().strip()
+        if cmd in {":history", ":h"}:
+            self._show_history()
+        elif cmd in {":clear", ":c"}:
+            self._orchestrator.clear_history()
+            self._console.print("[dim]Historial vaciado.[/dim]")
+        elif cmd in {":debug-context", ":dc"}:
+            self._show_debug_context()
+        elif cmd in {":help", ":?"}:
+            self._print_help()
+        else:
+            self._console.print(
+                f"[yellow]Comando desconocido:[/yellow] {command}\n"
+                f"[dim]Usa [bold]:help[/bold] para ver los comandos disponibles.[/dim]"
+            )
+
+    def _show_debug_context(self) -> None:
+        """Muestra el bloque de contexto que se enviaría al LLM en el siguiente turno.
+
+        Útil para depurar el comportamiento del modelo y para documentar
+        ejecuciones reales en pruebas (Capítulo 6 de la memoria).
+        """
+        ctx = self._orchestrator.context_builder.build(self._orchestrator.history)
+        if not ctx:
+            self._console.print(
+                "[dim]Sin contexto: aún no hay turnos exitosos en el historial.[/dim]"
+            )
+            return
+        self._console.print(
+            Panel(
+                ctx,
+                title="[bold]Contexto enviado al LLM[/bold]",
+                border_style="dim",
+            )
+        )
+
+    def _show_history(self) -> None:
+        """Muestra el historial de la sesión en una tabla."""
+        entries = list(self._orchestrator.history.entries)
+        if not entries:
+            self._console.print("[dim]El historial está vacío.[/dim]")
+            return
+
+        table = Table(
+            title="[bold]Historial de la sesión[/bold]",
+            show_header=True,
+            header_style="bold cyan",
+            border_style="dim",
+        )
+        table.add_column("#", style="dim", width=3)
+        table.add_column("Hora", style="dim", width=8)
+        table.add_column("Instrucción", overflow="fold")
+        table.add_column("Comando / Estado", overflow="fold")
+
+        for i, entry in enumerate(entries, start=1):
+            time_str = entry.timestamp.strftime("%H:%M:%S")
+            status_label = self._format_status(entry)
+            command_or_status = (
+                entry.command if entry.command else f"[dim]{status_label}[/dim]"
+            )
+            if entry.status != EntryStatus.EXECUTED and entry.command:
+                command_or_status = f"{entry.command}\n[dim]({status_label})[/dim]"
+
+            table.add_row(str(i), time_str, entry.instruction, command_or_status)
+
+        self._console.print(table)
+
+    @staticmethod
+    def _format_status(entry: HistoryEntry) -> str:
+        return {
+            EntryStatus.EXECUTED: "ejecutado",
+            EntryStatus.REJECTED_BY_VALIDATOR: "rechazado por validador",
+            EntryStatus.REJECTED_BY_USER: "cancelado por usuario",
+            EntryStatus.GENERATION_FAILED: "fallo de generación",
+            EntryStatus.REGENERATION_EXHAUSTED: "re-generación agotada",
+        }.get(entry.status, entry.status.value)
+
+    def _print_help(self) -> None:
+        self._console.print(
+            Panel(
+                "[bold]Comandos especiales:[/bold]\n"
+                "  [cyan]:history[/cyan]        ([cyan]:h[/cyan])  – Muestra el historial de la sesión.\n"
+                "  [cyan]:clear[/cyan]          ([cyan]:c[/cyan])  – Vacía el historial.\n"
+                "  [cyan]:debug-context[/cyan]  ([cyan]:dc[/cyan]) – Muestra el contexto que se enviaría al LLM.\n"
+                "  [cyan]:help[/cyan]           ([cyan]:?[/cyan])  – Muestra esta ayuda.\n"
+                "  [cyan]exit[/cyan]            – Finaliza la sesión.\n\n"
+                "Cualquier otra entrada se interpreta como una instrucción\n"
+                "en lenguaje natural para el asistente.",
+                title="[bold]Ayuda[/bold]",
+                border_style="cyan",
+            )
+        )
 
     # ─── Manejo de una instrucción ───────────────────────────
     def _handle_instruction(self, instruction: str) -> None:
@@ -69,7 +177,6 @@ class InteractiveCLI:
         ):
             generation = self._orchestrator.generate(instruction)
 
-        # ── Mostrar trazas de re-generación si hubo varias ──
         if len(generation.attempts) > 1:
             self._show_regeneration_trace(generation)
 
@@ -79,6 +186,14 @@ class InteractiveCLI:
                 f"[bold red]✗ No se pudo generar el comando:[/bold red] "
                 f"{generation.error_message}"
             )
+            self._orchestrator.record_history(
+                ScanRecord(
+                    instruction=instruction,
+                    outcome=ScanOutcome.GENERATION_FAILED,
+                    generation=generation,
+                    error_message=generation.error_message,
+                )
+            )
             return
 
         # ── IP pública pendiente de autorización ──
@@ -86,6 +201,13 @@ class InteractiveCLI:
             if not self._authorize_public_target(generation):
                 self._console.print(
                     "[dim]Ejecución cancelada: objetivo público no autorizado.[/dim]"
+                )
+                self._orchestrator.record_history(
+                    ScanRecord(
+                        instruction=instruction,
+                        outcome=ScanOutcome.REJECTED_BY_USER,
+                        generation=generation,
+                    )
                 )
                 return
             generation = self._orchestrator.authorize_public_target(
@@ -96,11 +218,30 @@ class InteractiveCLI:
         if validation is None or not validation.is_valid:
             reason = generation.attempts[-1].rejection_reason if generation.attempts else ""
             self._present_validation_failure(generation, reason)
+            outcome = (
+                ScanOutcome.REGENERATION_EXHAUSTED
+                if len(generation.attempts) > 1
+                else ScanOutcome.REJECTED_BY_VALIDATOR
+            )
+            self._orchestrator.record_history(
+                ScanRecord(
+                    instruction=instruction,
+                    outcome=outcome,
+                    generation=generation,
+                )
+            )
             return
 
         # ── Fase 2: confirmación ──
         if not self._confirm_execution(validation):
             self._console.print("[dim]Ejecución cancelada por el usuario.[/dim]")
+            self._orchestrator.record_history(
+                ScanRecord(
+                    instruction=instruction,
+                    outcome=ScanOutcome.REJECTED_BY_USER,
+                    generation=generation,
+                )
+            )
             return
 
         # ── Fase 3: ejecución ──
@@ -116,6 +257,8 @@ class InteractiveCLI:
         self._present_execution(execution)
 
         # ── Fase 4: interpretación (sólo si hay salida útil) ──
+        interpretation = None
+        interp_error = ""
         if execution.stdout.strip():
             self._console.print(
                 "\n[dim]Interpretando los resultados con el LLM...[/dim]"
@@ -134,6 +277,18 @@ class InteractiveCLI:
                     f"[dim yellow]No se pudo generar interpretación: "
                     f"{interp_error}[/dim yellow]"
                 )
+
+        # ── Registro en historial ──
+        self._orchestrator.record_history(
+            ScanRecord(
+                instruction=instruction,
+                outcome=ScanOutcome.EXECUTED,
+                generation=generation,
+                execution=execution,
+                interpretation=interpretation,
+                interpretation_error=interp_error,
+            )
+        )
 
     # ─── Mostrar trazas del ciclo de re-generación ───────────
     def _show_regeneration_trace(self, generation: GenerationOutcome) -> None:
@@ -339,7 +494,9 @@ class InteractiveCLI:
                 "[bold cyan]nmap-llm-assistant[/bold cyan]\n"
                 "[dim]Asistente Nmap basado en LLMs locales[/dim]\n\n"
                 "Introduce una instrucción en lenguaje natural describiendo\n"
-                "el escaneo que quieres realizar. Escribe [bold]exit[/bold] para salir.",
+                "el escaneo que quieres realizar.\n\n"
+                "Comandos: [bold]:history[/bold] · [bold]:clear[/bold] · "
+                "[bold]:help[/bold] · [bold]exit[/bold]",
                 border_style="cyan",
             )
         )

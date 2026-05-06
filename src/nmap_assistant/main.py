@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
 from rich.console import Console
 
 from nmap_assistant.cli import InteractiveCLI
 from nmap_assistant.config import load_config
 from nmap_assistant.executor import NmapExecutor
+from nmap_assistant.history import JsonlAuditLog
 from nmap_assistant.llm import OllamaClient, OllamaConnectionError
 from nmap_assistant.orchestrator import Orchestrator
 from nmap_assistant.validator import CommandValidator
@@ -21,10 +23,14 @@ def main() -> int:
     """Punto de entrada del CLI."""
     host = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
     model = os.environ.get("NMAP_ASSISTANT_MODEL", "llama3:8b")
-    # Timeout en segundos para la ejecución de Nmap. Por defecto 10 minutos,
-    # suficiente para escaneos -p- en redes locales pero no excesivamente
-    # largo para cuelgues. Configurable mediante NMAP_ASSISTANT_TIMEOUT.
     nmap_timeout = float(os.environ.get("NMAP_ASSISTANT_TIMEOUT", "600"))
+    # Timeouts del LLM en segundos. Generación de comandos es más rápida
+    # (una sola línea); la interpretación produce JSON multi-línea y
+    # requiere más tiempo en CPU.
+    llm_gen_timeout = float(os.environ.get("NMAP_ASSISTANT_LLM_TIMEOUT", "180"))
+    llm_interp_timeout = float(
+        os.environ.get("NMAP_ASSISTANT_LLM_INTERP_TIMEOUT", "900")
+    )
 
     # ── Configuración de seguridad ──
     config = load_config()
@@ -36,7 +42,12 @@ def main() -> int:
 
     # ── Health check ──
     console.print(f"[dim]Conectando a Ollama en {host} (modelo: {model})...[/dim]")
-    llm_client = OllamaClient(host=host, model=model)
+    llm_client = OllamaClient(
+        host=host,
+        model=model,
+        request_timeout=llm_gen_timeout,
+        interpretation_timeout=llm_interp_timeout,
+    )
     try:
         llm_client.health_check()
     except OllamaConnectionError as e:
@@ -47,6 +58,11 @@ def main() -> int:
         )
         return 1
 
+    # ── Log de auditoría (RS-04) ──
+    audit_path = Path(os.environ.get("NMAP_ASSISTANT_AUDIT_LOG", "/app/logs/audit.jsonl"))
+    audit_log = JsonlAuditLog(path=audit_path, redact=True)
+    console.print(f"[dim]Log de auditoría: {audit_path}[/dim]")
+
     # ── Construcción de los componentes ──
     validator = CommandValidator(config=config)
     executor = NmapExecutor(default_timeout=nmap_timeout)
@@ -55,6 +71,7 @@ def main() -> int:
         validator=validator,
         executor=executor,
         config=config,
+        audit_log=audit_log,
     )
 
     # ── Sesión interactiva ──

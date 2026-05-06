@@ -322,3 +322,129 @@ class TestInterpretation:
 
         assert record.interpretation is not None
         assert record.interpretation.findings[0].severity == Severity.HIGH
+
+
+# ─── Historial y contexto conversacional ─────────────────────
+class TestHistoryRecording:
+    """RF-07: el orquestador registra cada operación en el historial."""
+
+    def test_executed_scan_recorded(
+        self,
+        orchestrator: Orchestrator,
+        fake_llm: MagicMock,
+    ) -> None:
+        fake_llm.generate_command.return_value = "nmap 192.168.1.1"
+        orchestrator.run_scan(
+            instruction="scan 192.168.1.1",
+            confirm=lambda _: True,
+        )
+        assert len(orchestrator.history) == 1
+        entry = orchestrator.history.entries[0]
+        assert entry.is_successful
+        assert entry.command == "nmap 192.168.1.1"
+
+    def test_rejected_by_user_recorded(
+        self,
+        orchestrator: Orchestrator,
+        fake_llm: MagicMock,
+    ) -> None:
+        fake_llm.generate_command.return_value = "nmap 192.168.1.1"
+        orchestrator.run_scan(
+            instruction="scan",
+            confirm=lambda _: False,
+        )
+        assert len(orchestrator.history) == 1
+        # No debe contar como exitoso
+        assert not orchestrator.history.successful_entries()
+
+    def test_clear_history(
+        self,
+        orchestrator: Orchestrator,
+        fake_llm: MagicMock,
+    ) -> None:
+        fake_llm.generate_command.return_value = "nmap 192.168.1.1"
+        orchestrator.run_scan(instruction="x", confirm=lambda _: True)
+        assert len(orchestrator.history) == 1
+        orchestrator.clear_history()
+        assert len(orchestrator.history) == 0
+
+
+class TestConversationalContext:
+    """RF-10: el contexto se pasa al LLM en turnos posteriores."""
+
+    def test_context_empty_first_turn(
+        self,
+        orchestrator: Orchestrator,
+        fake_llm: MagicMock,
+    ) -> None:
+        fake_llm.generate_command.return_value = "nmap 192.168.1.1"
+        orchestrator.run_scan(instruction="scan", confirm=lambda _: True)
+        # Primer turno: contexto vacío
+        call = fake_llm.generate_command.call_args
+        assert call.kwargs.get("context", "") == ""
+
+    def test_context_present_second_turn(
+        self,
+        orchestrator: Orchestrator,
+        fake_llm: MagicMock,
+    ) -> None:
+        fake_llm.generate_command.return_value = "nmap 192.168.1.1"
+        # Primer turno
+        orchestrator.run_scan(instruction="primer escaneo", confirm=lambda _: True)
+        # Segundo turno: el contexto debe contener referencia al primero
+        fake_llm.generate_command.reset_mock()
+        fake_llm.generate_command.return_value = "nmap 192.168.1.2"
+        orchestrator.run_scan(instruction="segundo escaneo", confirm=lambda _: True)
+        call = fake_llm.generate_command.call_args
+        context = call.kwargs.get("context", "")
+        assert "<conversation_history>" in context
+        assert "primer escaneo" in context
+
+    def test_discovered_data_reaches_context(
+        self,
+        orchestrator: Orchestrator,
+        fake_llm: MagicMock,
+        fake_executor: MagicMock,
+    ) -> None:
+        """Test crítico: si el LLM ejecuta un escaneo y descubre puertos
+        concretos, esos puertos deben aparecer en el contexto del turno
+        siguiente como datos estructurados, no sólo en el resumen.
+        """
+        # El ejecutor devuelve una salida realista
+        fake_executor.execute.return_value = ExecutionResult(
+            command="nmap -p- 127.0.0.1",
+            argv=["nmap", "-p-", "127.0.0.1"],
+            return_code=0,
+            stdout=(
+                "Starting Nmap 7.95\n"
+                "Nmap scan report for localhost (127.0.0.1)\n"
+                "Host is up.\n"
+                "PORT      STATE SERVICE\n"
+                "5355/tcp  open  llmnr\n"
+                "11434/tcp open  unknown\n"
+                "34403/tcp open  unknown\n"
+                "Nmap done: 1 IP address.\n"
+            ),
+            stderr="",
+        )
+        fake_llm.generate_command.return_value = "nmap -p- 127.0.0.1"
+
+        orchestrator.run_scan(instruction="escanea localhost", confirm=lambda _: True)
+
+        # Segundo turno: comprobar el contexto que se le pasa al LLM
+        fake_llm.generate_command.reset_mock()
+        fake_llm.generate_command.return_value = "nmap -sV 127.0.0.1"
+        orchestrator.run_scan(
+            instruction="hazle detección de versiones a esos puertos",
+            confirm=lambda _: True,
+        )
+        context = fake_llm.generate_command.call_args.kwargs.get("context", "")
+
+        # Los puertos descubiertos deben estar en el contexto como datos
+        # estructurados, listos para que el LLM los reuse sin tener que
+        # adivinarlos.
+        assert "<discovered>" in context
+        assert 'number="5355"' in context
+        assert 'number="11434"' in context
+        assert 'number="34403"' in context
+        assert 'address="127.0.0.1"' in context

@@ -1,11 +1,21 @@
 """Gestor de historial.
 
-Mantiene un registro en memoria de todas las operaciones realizadas durante la
-sesión: instrucciones introducidas, comandos generados (tanto aceptados como
-rechazados por el validador), resultados obtenidos e interpretaciones
-producidas (RF-07). Persiste además un log estructurado en disco con los
-comandos ejecutados (RS-04), aplicando el enmascaramiento de datos sensibles
-establecido en RNF-09.
+Mantiene un registro en memoria de todas las operaciones realizadas
+durante la sesión y persiste un log estructurado de auditoría en disco
+con enmascaramiento de datos sensibles.
 
-Pendiente de implementación en iteración 5.
+- RF-07: registro de instrucciones, comandos, resultados e interpretaciones.
+- RS-04: log estructurado para auditoría.
+- RNF-09: enmascaramiento de credenciales en el log.
 """
+
+from nmap_assistant.history.audit import JsonlAuditLog, redact_sensitive
+from nmap_assistant.history.model import EntryStatus, HistoryEntry, SessionHistory
+
+__all__ = [
+    "EntryStatus",
+    "HistoryEntry",
+    "JsonlAuditLog",
+    "SessionHistory",
+    "redact_sensitive",
+]

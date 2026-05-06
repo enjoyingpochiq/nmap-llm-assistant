@@ -25,6 +25,7 @@ from nmap_assistant.llm.prompts import (
     build_generation_prompt,
     build_interpretation_prompt,
     build_regeneration_prompt,
+    sanitize_nmap_output_for_llm,
 )
 
 
@@ -62,12 +63,14 @@ class OllamaClient:
         model: str,
         temperature: float = 0.1,
         request_timeout: float = 180.0,
+        interpretation_timeout: float = 600.0,
         keep_alive: str = "10m",
     ) -> None:
         self.host = host.rstrip("/")
         self.model = model
         self.temperature = temperature
         self.request_timeout = request_timeout
+        self.interpretation_timeout = interpretation_timeout
         self.keep_alive = keep_alive
 
     # ─── Utilidades internas ─────────────────────────────────
@@ -133,11 +136,17 @@ class OllamaClient:
         return data.get("response", "").strip()
 
     # ─── Generación de comando ───────────────────────────────
-    def generate_command(self, user_instruction: str) -> str:
+    def generate_command(
+        self,
+        user_instruction: str,
+        context: str = "",
+    ) -> str:
         """Genera un comando Nmap a partir de una instrucción en lenguaje natural.
 
         Args:
             user_instruction: Instrucción del usuario.
+            context: Contexto conversacional opcional con turnos previos
+                (RF-10). Si está vacío, se opera como en una sesión nueva.
 
         Returns:
             La respuesta del modelo, ya recortada.
@@ -146,7 +155,7 @@ class OllamaClient:
             OllamaGenerationError: Si la llamada al modelo falla.
             OllamaTimeoutError: Si la inferencia supera el timeout.
         """
-        prompt = build_generation_prompt(user_instruction)
+        prompt = build_generation_prompt(user_instruction, context=context)
         return self._invoke_generate(prompt)
 
     def regenerate_command(
@@ -154,22 +163,17 @@ class OllamaClient:
         user_instruction: str,
         rejected_command: str,
         rejection_reason: str,
+        context: str = "",
     ) -> str:
         """Reintenta la generación tras un rechazo del validador.
 
-        Cumple RF-02: el modelo recibe la instrucción original, el comando
-        rechazado y el motivo del rechazo, y produce un comando corregido.
-
-        Args:
-            user_instruction: Instrucción original del usuario.
-            rejected_command: Comando rechazado por el validador.
-            rejection_reason: Motivo del rechazo.
-
-        Returns:
-            La nueva respuesta del modelo.
+        Cumple RF-02 y mantiene el contexto conversacional (RF-10).
         """
         prompt = build_regeneration_prompt(
-            user_instruction, rejected_command, rejection_reason
+            user_instruction,
+            rejected_command,
+            rejection_reason,
+            context=context,
         )
         return self._invoke_generate(prompt)
 
@@ -217,7 +221,11 @@ class OllamaClient:
             OllamaGenerationError: Si la llamada al modelo falla.
             OllamaTimeoutError: Si la inferencia supera el timeout.
         """
-        prompt = build_interpretation_prompt(user_instruction, command, nmap_output)
+        prompt = build_interpretation_prompt(
+            user_instruction,
+            command,
+            sanitize_nmap_output_for_llm(nmap_output),
+        )
         # Para la interpretación necesitamos respuesta multi-línea (JSON
         # con varias claves), por lo que NO usamos stop=["\n"]. Subimos
         # también num_predict porque el JSON es más largo que un comando.
@@ -233,6 +241,6 @@ class OllamaClient:
                 "num_predict": 1024,
             },
         }
-        data = self._post("/api/generate", payload, timeout=self.request_timeout)
+        data = self._post("/api/generate", payload, timeout=self.interpretation_timeout)
         raw = data.get("response", "").strip()
         return parse_interpretation(raw)

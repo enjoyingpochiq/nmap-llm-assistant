@@ -7,6 +7,8 @@ Coordina los componentes del sistema y aplica las políticas transversales:
 - Manejo del caso especial de IPs públicas (RS-03), que pueden autorizarse
   bajo demanda.
 - Interpretación de resultados tras ejecución exitosa (RF-05, RF-06).
+- Historial de sesión y contexto conversacional (RF-07, RF-10).
+- Log estructurado de auditoría (RS-04).
 """
 
 from __future__ import annotations
@@ -16,8 +18,19 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from nmap_assistant.config import SecurityConfig
-from nmap_assistant.executor import ExecutionResult, NmapExecutor
+from nmap_assistant.executor import (
+    ExecutionResult,
+    NmapExecutor,
+    parse_nmap_output,
+)
+from nmap_assistant.history import (
+    EntryStatus,
+    HistoryEntry,
+    JsonlAuditLog,
+    SessionHistory,
+)
 from nmap_assistant.llm import (
+    ContextBuilder,
     Interpretation,
     OllamaClient,
     OllamaGenerationError,
@@ -92,6 +105,10 @@ class Orchestrator:
         validator: Validador de comandos.
         executor: Ejecutor Nmap.
         config: Configuración de seguridad.
+        audit_log: Log de auditoría opcional. Si None, no se persiste en
+            disco (sólo se mantiene en memoria).
+        context_builder: Constructor del contexto conversacional. Si None,
+            se usa uno con valores por defecto.
     """
 
     def __init__(
@@ -100,26 +117,46 @@ class Orchestrator:
         validator: CommandValidator,
         executor: NmapExecutor,
         config: SecurityConfig,
+        audit_log: JsonlAuditLog | None = None,
+        context_builder: ContextBuilder | None = None,
     ) -> None:
         self._llm = llm_client
         self._validator = validator
         self._executor = executor
         self._config = config
+        self._audit_log = audit_log
+        self._context_builder = context_builder or ContextBuilder()
+        self._history = SessionHistory()
         self._last_scan_time: float = 0.0
+
+    # ─── Acceso al historial ─────────────────────────────────
+    @property
+    def history(self) -> SessionHistory:
+        """Historial de la sesión actual."""
+        return self._history
+
+    @property
+    def context_builder(self) -> "ContextBuilder":
+        """Constructor de contexto utilizado para los prompts."""
+        return self._context_builder
+
+    def clear_history(self) -> None:
+        """Vacía el historial en memoria. No afecta al log de auditoría."""
+        self._history.clear()
 
     # ─── Generación con ciclo de re-generación ───────────────
     def generate(self, instruction: str) -> GenerationOutcome:
         """Genera un comando Nmap, reintentando ante rechazos del validador.
 
-        Implementa el ciclo de re-generación de RF-02. La salida final puede
-        ser una validación válida, una validación pendiente de autorización
-        de IP pública, o un agotamiento de intentos.
+        Implementa el ciclo de re-generación de RF-02 y la inclusión del
+        contexto conversacional (RF-10).
         """
         outcome = GenerationOutcome()
+        context = self._context_builder.build(self._history)
 
         # ── Primer intento ──
         try:
-            raw = self._llm.generate_command(instruction)
+            raw = self._llm.generate_command(instruction, context=context)
         except OllamaGenerationError as e:
             outcome.error_message = str(e)
             return outcome
@@ -137,8 +174,6 @@ class Orchestrator:
         if validation.is_valid:
             return outcome
 
-        # Caso especial: IP pública. No se reintenta automáticamente; se
-        # devuelve al orquestador para que pida confirmación al usuario.
         if validation.reason == RejectionReason.PUBLIC_TARGET:
             outcome.public_target_pending = True
             return outcome
@@ -151,6 +186,7 @@ class Orchestrator:
                     user_instruction=instruction,
                     rejected_command=raw,
                     rejection_reason=validation.message,
+                    context=context,
                 )
             except OllamaGenerationError as e:
                 outcome.error_message = str(e)
@@ -275,17 +311,87 @@ class Orchestrator:
         confirm: "callable[[ValidationResult], bool]",
         confirm_public: "callable[[ValidationResult], bool] | None" = None,
     ) -> ScanRecord:
-        """Ejecuta el ciclo completo de un escaneo.
+        """Ejecuta el ciclo completo de un escaneo y registra el resultado."""
+        record = self._run_scan_inner(instruction, confirm, confirm_public)
+        self._record_history(record)
+        return record
 
-        Args:
-            instruction: Instrucción del usuario.
-            confirm: Callback para confirmar la ejecución del comando válido.
-            confirm_public: Callback para autorizar objetivos públicos. Si
-                es None, los objetivos públicos no se autorizan.
+    def record_history(self, record: "ScanRecord") -> None:
+        """Registra el resultado de un escaneo en el historial.
 
-        Returns:
-            ScanRecord con el resultado del flujo.
+        Pensado para que la CLI lo invoque al final de cada turno cuando
+        no usa ``run_scan`` y opera fase a fase.
         """
+        self._record_history(record)
+
+    def _record_history(self, record: ScanRecord) -> None:
+        """Convierte un ScanRecord en HistoryEntry y lo registra."""
+        status_map = {
+            ScanOutcome.EXECUTED: EntryStatus.EXECUTED,
+            ScanOutcome.REJECTED_BY_VALIDATOR: EntryStatus.REJECTED_BY_VALIDATOR,
+            ScanOutcome.REJECTED_BY_USER: EntryStatus.REJECTED_BY_USER,
+            ScanOutcome.GENERATION_FAILED: EntryStatus.GENERATION_FAILED,
+            ScanOutcome.REGENERATION_EXHAUSTED: EntryStatus.REGENERATION_EXHAUSTED,
+            ScanOutcome.RATE_LIMITED: EntryStatus.GENERATION_FAILED,
+        }
+        last_command = ""
+        rejection_reason = ""
+        if record.generation.attempts:
+            last_attempt = record.generation.attempts[-1]
+            last_command = last_attempt.raw_command
+            rejection_reason = last_attempt.rejection_reason
+
+        nmap_output = record.execution.stdout if record.execution else ""
+        summary = (
+            record.interpretation.summary if record.interpretation else ""
+        )
+
+        # ── Parseo de la salida para enriquecer el contexto ──
+        # Sólo tiene sentido para escaneos ejecutados con salida útil.
+        discovered: list[dict] = []
+        script_output = ""
+        if record.execution and record.execution.stdout.strip():
+            parsed = parse_nmap_output(record.execution.stdout)
+            for host in parsed.hosts:
+                discovered.append(
+                    {
+                        "address": host.address,
+                        "hostname": host.hostname,
+                        "ports": [
+                            {
+                                "number": p.number,
+                                "protocol": p.protocol,
+                                "state": p.state,
+                                "service": p.service,
+                                "version": p.version,
+                            }
+                            for p in host.ports
+                        ],
+                    }
+                )
+            script_output = parsed.host_script_output
+
+        entry = HistoryEntry.now(
+            instruction=record.instruction,
+            status=status_map.get(record.outcome, EntryStatus.GENERATION_FAILED),
+            command=last_command,
+            nmap_output=nmap_output,
+            summary=summary,
+            rejection_reason=rejection_reason,
+            discovered=discovered,
+            script_output=script_output,
+        )
+        self._history.add(entry)
+        if self._audit_log is not None:
+            self._audit_log.append(entry)
+
+    def _run_scan_inner(
+        self,
+        instruction: str,
+        confirm: "callable[[ValidationResult], bool]",
+        confirm_public: "callable[[ValidationResult], bool] | None" = None,
+    ) -> ScanRecord:
+        """Lógica del flujo principal, sin registro de historial."""
         generation = self.generate(instruction)
 
         if generation.error_message:
@@ -296,7 +402,6 @@ class Orchestrator:
                 error_message=generation.error_message,
             )
 
-        # Manejo de IP pública pendiente
         if generation.public_target_pending:
             if confirm_public is None or generation.validation is None:
                 return ScanRecord(
