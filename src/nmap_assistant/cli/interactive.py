@@ -16,15 +16,20 @@ try:
 except ImportError:  # pragma: no cover
     pass
 
+from pathlib import Path
+
 from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.syntax import Syntax
 from rich.table import Table
 
+from nmap_assistant.cli.legal import LegalNoticeManager, LEGAL_NOTICE_TEXT
+from nmap_assistant.config import SecurityConfig
 from nmap_assistant.executor import ExecutionResult
+from nmap_assistant.export import ExportError, ExportFormat, export_entry
 from nmap_assistant.history import EntryStatus, HistoryEntry
-from nmap_assistant.llm import Interpretation, Severity
+from nmap_assistant.llm import Explanation, Interpretation, Severity
 from nmap_assistant.orchestrator import (
     GenerationOutcome,
     Orchestrator,
@@ -37,12 +42,25 @@ from nmap_assistant.validator import RiskLevel, ValidationResult
 class InteractiveCLI:
     """Bucle interactivo del asistente."""
 
-    def __init__(self, orchestrator: Orchestrator, console: Console) -> None:
+    def __init__(
+        self,
+        orchestrator: Orchestrator,
+        console: Console,
+        legal_manager: LegalNoticeManager | None = None,
+        export_dir: Path | None = None,
+    ) -> None:
         self._orchestrator = orchestrator
         self._console = console
+        self._legal = legal_manager or LegalNoticeManager()
+        self._export_dir = export_dir or Path("/app/exports")
 
     # ─── Entrada principal ───────────────────────────────────
     def run(self) -> None:
+        # ── CU-05: aviso legal en el primer arranque ──
+        if not self._legal.is_accepted():
+            if not self._show_legal_notice():
+                return  # usuario rechazó
+
         self._print_welcome()
         while True:
             try:
@@ -69,10 +87,45 @@ class InteractiveCLI:
 
             self._handle_instruction(instruction)
 
+    # ─── CU-05: aviso legal ──────────────────────────────────
+    def _show_legal_notice(self) -> bool:
+        """Muestra el aviso legal y solicita aceptación.
+
+        Returns:
+            True si el usuario acepta, False si no.
+        """
+        self._console.print(
+            Panel(
+                LEGAL_NOTICE_TEXT,
+                title="[bold red]AVISO LEGAL[/bold red]",
+                border_style="red",
+            )
+        )
+        accepted = Confirm.ask(
+            "[bold]¿Ha leído, comprendido y acepta este aviso?[/bold]",
+            default=False,
+        )
+        if accepted:
+            self._legal.record_acceptance()
+            self._console.print(
+                "[dim]Aceptación registrada. No se mostrará en futuras sesiones.[/dim]"
+            )
+            return True
+        self._console.print(
+            "[yellow]No se ha aceptado el aviso. Finalizando.[/yellow]"
+        )
+        return False
+
+    # ─── Comandos especiales ─────────────────────────────────
     # ─── Comandos especiales ─────────────────────────────────
     def _handle_meta_command(self, command: str) -> None:
         """Procesa comandos de la CLI que no se envían al LLM."""
-        cmd = command.lower().strip()
+        # Algunas variantes con argumentos: ':dry <texto>',
+        # ':export <num> <fmt>', ':config <subcmd> ...'
+        parts = command.split(maxsplit=1)
+        cmd = parts[0].lower()
+        rest = parts[1] if len(parts) > 1 else ""
+
         if cmd in {":history", ":h"}:
             self._show_history()
         elif cmd in {":clear", ":c"}:
@@ -80,6 +133,17 @@ class InteractiveCLI:
             self._console.print("[dim]Historial vaciado.[/dim]")
         elif cmd in {":debug-context", ":dc"}:
             self._show_debug_context()
+        elif cmd in {":dry", ":d"}:
+            if not rest:
+                self._console.print(
+                    "[yellow]Uso:[/yellow] [bold]:dry <instrucción>[/bold]"
+                )
+                return
+            self._handle_dry_run(rest.strip())
+        elif cmd in {":export", ":e"}:
+            self._handle_export(rest)
+        elif cmd in {":config", ":cfg"}:
+            self._handle_config(rest)
         elif cmd in {":help", ":?"}:
             self._print_help()
         else:
@@ -87,6 +151,310 @@ class InteractiveCLI:
                 f"[yellow]Comando desconocido:[/yellow] {command}\n"
                 f"[dim]Usa [bold]:help[/bold] para ver los comandos disponibles.[/dim]"
             )
+
+    # ─── CU-03: modo dry-run ─────────────────────────────────
+    def _handle_dry_run(self, instruction: str) -> None:
+        """Genera y valida un comando, y produce explicación didáctica
+        sin ejecutarlo.
+        """
+        self._console.print(
+            "\n[dim]Modo dry-run: el comando NO se ejecutará.[/dim]"
+        )
+        self._console.print(
+            "[dim]Generando comando con el LLM "
+            "(la inferencia en CPU puede tardar 30-90 s)...[/dim]"
+        )
+        with self._console.status(
+            "[cyan]Esperando al modelo...[/cyan]", spinner="dots"
+        ):
+            generation = self._orchestrator.generate(instruction)
+
+        if len(generation.attempts) > 1:
+            self._show_regeneration_trace(generation)
+
+        if generation.error_message:
+            self._console.print(
+                f"[bold red]✗ No se pudo generar el comando:[/bold red] "
+                f"{generation.error_message}"
+            )
+            return
+
+        validation = generation.validation
+        if validation is None or not validation.is_valid:
+            reason = (
+                generation.attempts[-1].rejection_reason
+                if generation.attempts
+                else ""
+            )
+            self._present_validation_failure(generation, reason)
+            return
+
+        # Mostrar el comando validado
+        self._console.print()
+        self._console.print(
+            Panel(
+                Syntax(
+                    validation.command,
+                    "bash",
+                    theme="ansi_dark",
+                    line_numbers=False,
+                ),
+                title="[bold]Comando que se ejecutaría[/bold]",
+                border_style="green",
+            )
+        )
+
+        # Pedir explicación al LLM
+        self._console.print(
+            "\n[dim]Solicitando explicación didáctica al LLM...[/dim]"
+        )
+        with self._console.status(
+            "[cyan]Generando explicación...[/cyan]", spinner="dots"
+        ):
+            explanation, error = self._orchestrator.explain(validation.command)
+
+        if explanation is None:
+            self._console.print(
+                f"[dim yellow]No se pudo generar explicación: {error}[/dim yellow]"
+            )
+            return
+        self._present_explanation(explanation)
+
+    def _present_explanation(self, explanation: Explanation) -> None:
+        """Muestra la explicación didáctica generada por el LLM."""
+        if explanation.is_fallback:
+            self._console.print(
+                Panel(
+                    f"[yellow]No se pudo procesar la respuesta como JSON:[/yellow]"
+                    f"\n\n{explanation.overview}",
+                    title="[bold yellow]Explicación (no estructurada)[/bold yellow]",
+                    border_style="yellow",
+                )
+            )
+            return
+
+        sections: list[str] = [explanation.overview]
+        if explanation.flags:
+            sections.append("\n[bold]Flags utilizados:[/bold]")
+            for fe in explanation.flags:
+                sections.append(
+                    f"  [cyan]{fe.flag}[/cyan]\n"
+                    f"     [dim]{fe.explanation}[/dim]"
+                )
+        if explanation.target_explanation:
+            sections.append(f"\n[bold]Objetivo:[/bold] {explanation.target_explanation}")
+
+        self._console.print(
+            Panel(
+                "\n".join(sections),
+                title="[bold cyan]Explicación didáctica (dry-run)[/bold cyan]",
+                border_style="cyan",
+            )
+        )
+
+    # ─── CU-04: exportación ──────────────────────────────────
+    def _handle_export(self, args: str) -> None:
+        """Procesa el comando :export <num> [txt|pdf].
+
+        Si no se especifica formato, usa TXT. Si no se especifica
+        número, exporta la última entrada exitosa.
+        """
+        entries = list(self._orchestrator.history.entries)
+        if not entries:
+            self._console.print("[dim]El historial está vacío.[/dim]")
+            return
+
+        tokens = args.split() if args else []
+        index_str = tokens[0] if tokens else ""
+        fmt_str = tokens[1].lower() if len(tokens) > 1 else "txt"
+
+        # Resolver índice
+        if index_str:
+            try:
+                idx = int(index_str)
+                if idx < 1 or idx > len(entries):
+                    raise ValueError
+            except ValueError:
+                self._console.print(
+                    f"[yellow]Número inválido:[/yellow] '{index_str}'. "
+                    f"El historial tiene {len(entries)} entradas."
+                )
+                return
+            entry = entries[idx - 1]
+        else:
+            # Última entrada exitosa
+            successful = [e for e in entries if e.is_successful]
+            if not successful:
+                self._console.print(
+                    "[yellow]No hay escaneos ejecutados que exportar.[/yellow]"
+                )
+                return
+            entry = successful[-1]
+
+        # Resolver formato
+        try:
+            fmt = ExportFormat(fmt_str)
+        except ValueError:
+            self._console.print(
+                f"[yellow]Formato inválido:[/yellow] '{fmt_str}'. "
+                f"Usa [bold]txt[/bold] o [bold]pdf[/bold]."
+            )
+            return
+
+        try:
+            output_path = export_entry(entry, fmt, self._export_dir)
+        except ExportError as e:
+            self._console.print(f"[bold red]✗ Error al exportar:[/bold red] {e}")
+            return
+
+        self._console.print(
+            f"[bold green]✓[/bold green] Fichero generado: "
+            f"[cyan]{output_path}[/cyan]"
+        )
+
+    # ─── CU-06: configuración via CLI ────────────────────────
+    def _handle_config(self, args: str) -> None:
+        """Procesa subcomandos de :config.
+
+        Subcomandos:
+        - (sin argumentos) → muestra la configuración actual.
+        - allow-flag <flag>
+        - allow-network <cidr>
+        - set <key> <value>
+        """
+        tokens = args.split() if args else []
+        if not tokens:
+            self._show_config()
+            return
+
+        sub = tokens[0].lower()
+        if sub == "allow-flag":
+            if len(tokens) < 2:
+                self._console.print(
+                    "[yellow]Uso:[/yellow] [bold]:config allow-flag <flag>[/bold]"
+                )
+                return
+            self._cmd_config_allow_flag(tokens[1])
+        elif sub == "allow-network":
+            if len(tokens) < 2:
+                self._console.print(
+                    "[yellow]Uso:[/yellow] [bold]:config allow-network <cidr>[/bold]"
+                )
+                return
+            self._cmd_config_allow_network(tokens[1])
+        elif sub == "set":
+            if len(tokens) < 3:
+                self._console.print(
+                    "[yellow]Uso:[/yellow] [bold]:config set <key> <value>[/bold]"
+                )
+                return
+            self._cmd_config_set(tokens[1], tokens[2])
+        else:
+            self._console.print(
+                f"[yellow]Subcomando desconocido:[/yellow] {sub}\n"
+                f"Disponibles: allow-flag, allow-network, set"
+            )
+
+    def _show_config(self) -> None:
+        """Muestra los parámetros principales de la configuración actual."""
+        cfg = self._orchestrator.config
+        body = (
+            f"[bold]Flags permitidos:[/bold] "
+            f"{len(cfg.allowed_flags)} en total "
+            f"({len(cfg.extra_allowed_flags)} adicionales del usuario)\n\n"
+            f"[bold]Redes autorizadas:[/bold] "
+            f"{len(cfg.allowed_networks)} en total "
+            f"({len(cfg.extra_allowed_networks)} adicionales del usuario)\n\n"
+            f"[bold]Permitir IPs públicas:[/bold] "
+            f"{'sí' if cfg.allow_public_targets else 'no'}\n\n"
+            f"[bold]Categorías NSE permitidas:[/bold] "
+            f"{', '.join(sorted(cfg.allowed_nse_categories))}\n\n"
+            f"[bold]Rate limit:[/bold] {cfg.rate_limit_seconds:.1f} s\n\n"
+            f"[bold]Reintentos máx. de regeneración:[/bold] "
+            f"{cfg.max_regeneration_attempts}"
+        )
+        self._console.print(
+            Panel(body, title="[bold]Configuración[/bold]", border_style="cyan")
+        )
+        self._console.print(
+            "\n[dim]Los cambios desde la CLI se aplican sólo a la sesión actual.\n"
+            "Para persistirlos, edita el fichero config/security.yaml.[/dim]"
+        )
+
+    def _cmd_config_allow_flag(self, flag: str) -> None:
+        cfg = self._orchestrator.config
+        new_extra = frozenset(cfg.extra_allowed_flags | {flag})
+        new_cfg = SecurityConfig(
+            extra_allowed_flags=new_extra,
+            extra_allowed_networks=cfg.extra_allowed_networks,
+            allow_public_targets=cfg.allow_public_targets,
+            extra_allowed_nse_categories=cfg.extra_allowed_nse_categories,
+            rate_limit_seconds=cfg.rate_limit_seconds,
+            max_regeneration_attempts=cfg.max_regeneration_attempts,
+        )
+        self._orchestrator.update_config(new_cfg)
+        self._console.print(
+            f"[bold green]✓[/bold green] Flag [cyan]{flag}[/cyan] añadido a la sesión."
+        )
+
+    def _cmd_config_allow_network(self, cidr: str) -> None:
+        # Validación mínima del CIDR.
+        import ipaddress
+
+        try:
+            ipaddress.ip_network(cidr, strict=False)
+        except ValueError as e:
+            self._console.print(f"[bold red]✗ CIDR inválido:[/bold red] {e}")
+            return
+
+        cfg = self._orchestrator.config
+        new_extra = (*cfg.extra_allowed_networks, cidr)
+        new_cfg = SecurityConfig(
+            extra_allowed_flags=cfg.extra_allowed_flags,
+            extra_allowed_networks=new_extra,
+            allow_public_targets=cfg.allow_public_targets,
+            extra_allowed_nse_categories=cfg.extra_allowed_nse_categories,
+            rate_limit_seconds=cfg.rate_limit_seconds,
+            max_regeneration_attempts=cfg.max_regeneration_attempts,
+        )
+        self._orchestrator.update_config(new_cfg)
+        self._console.print(
+            f"[bold green]✓[/bold green] Red [cyan]{cidr}[/cyan] añadida a la sesión."
+        )
+
+    def _cmd_config_set(self, key: str, value: str) -> None:
+        cfg = self._orchestrator.config
+        kwargs = {
+            "extra_allowed_flags": cfg.extra_allowed_flags,
+            "extra_allowed_networks": cfg.extra_allowed_networks,
+            "allow_public_targets": cfg.allow_public_targets,
+            "extra_allowed_nse_categories": cfg.extra_allowed_nse_categories,
+            "rate_limit_seconds": cfg.rate_limit_seconds,
+            "max_regeneration_attempts": cfg.max_regeneration_attempts,
+        }
+        try:
+            if key == "rate_limit_seconds":
+                kwargs[key] = float(value)
+            elif key == "max_regeneration_attempts":
+                kwargs[key] = int(value)
+            elif key == "allow_public_targets":
+                kwargs[key] = value.lower() in {"true", "yes", "y", "sí", "si", "1"}
+            else:
+                self._console.print(
+                    f"[yellow]Clave desconocida:[/yellow] {key}\n"
+                    f"Editables: rate_limit_seconds, max_regeneration_attempts, "
+                    f"allow_public_targets"
+                )
+                return
+        except ValueError as e:
+            self._console.print(f"[bold red]✗ Valor inválido:[/bold red] {e}")
+            return
+
+        new_cfg = SecurityConfig(**kwargs)
+        self._orchestrator.update_config(new_cfg)
+        self._console.print(
+            f"[bold green]✓[/bold green] {key} = [cyan]{value}[/cyan] aplicado."
+        )
 
     def _show_debug_context(self) -> None:
         """Muestra el bloque de contexto que se enviaría al LLM en el siguiente turno.
@@ -153,11 +521,19 @@ class InteractiveCLI:
         self._console.print(
             Panel(
                 "[bold]Comandos especiales:[/bold]\n"
-                "  [cyan]:history[/cyan]        ([cyan]:h[/cyan])  – Muestra el historial de la sesión.\n"
-                "  [cyan]:clear[/cyan]          ([cyan]:c[/cyan])  – Vacía el historial.\n"
-                "  [cyan]:debug-context[/cyan]  ([cyan]:dc[/cyan]) – Muestra el contexto que se enviaría al LLM.\n"
-                "  [cyan]:help[/cyan]           ([cyan]:?[/cyan])  – Muestra esta ayuda.\n"
-                "  [cyan]exit[/cyan]            – Finaliza la sesión.\n\n"
+                "  [cyan]:dry <instrucción>[/cyan]  ([cyan]:d[/cyan])  – Genera y explica un comando sin ejecutarlo.\n"
+                "  [cyan]:export [N] [txt|pdf][/cyan] ([cyan]:e[/cyan]) – Exporta una entrada del historial.\n"
+                "  [cyan]:history[/cyan]            ([cyan]:h[/cyan])  – Muestra el historial de la sesión.\n"
+                "  [cyan]:clear[/cyan]              ([cyan]:c[/cyan])  – Vacía el historial.\n"
+                "  [cyan]:config [...][/cyan]       ([cyan]:cfg[/cyan]) – Muestra o modifica la configuración.\n"
+                "  [cyan]:debug-context[/cyan]      ([cyan]:dc[/cyan]) – Muestra el contexto que se envía al LLM.\n"
+                "  [cyan]:help[/cyan]               ([cyan]:?[/cyan])  – Muestra esta ayuda.\n"
+                "  [cyan]exit[/cyan]                – Finaliza la sesión.\n\n"
+                "[bold]Subcomandos de :config:[/bold]\n"
+                "  [cyan]:config[/cyan]                          – Muestra la configuración actual.\n"
+                "  [cyan]:config allow-flag <flag>[/cyan]        – Permite un flag adicional.\n"
+                "  [cyan]:config allow-network <cidr>[/cyan]     – Permite una red adicional.\n"
+                "  [cyan]:config set <key> <value>[/cyan]        – Cambia un parámetro escalar.\n\n"
                 "Cualquier otra entrada se interpreta como una instrucción\n"
                 "en lenguaje natural para el asistente.",
                 title="[bold]Ayuda[/bold]",

@@ -1,9 +1,9 @@
-"""Módulo de exportación.
+"""Módulo de exportación (CU-04, RF-08)."""
 
-Genera ficheros con los resultados de un escaneo seleccionado del historial,
-en formato texto plano o PDF (RF-08, CU-04). El fichero incluye el comando
-ejecutado, la salida bruta de Nmap, la interpretación en lenguaje natural y
-la marca temporal.
+from nmap_assistant.export.exporter import (
+    ExportError,
+    ExportFormat,
+    export_entry,
+)
 
-Pendiente de implementación en iteración 6.
-"""
+__all__ = ["ExportError", "ExportFormat", "export_entry"]

@@ -31,6 +31,7 @@ from nmap_assistant.history import (
 )
 from nmap_assistant.llm import (
     ContextBuilder,
+    Explanation,
     Interpretation,
     OllamaClient,
     OllamaGenerationError,
@@ -143,6 +144,22 @@ class Orchestrator:
     def clear_history(self) -> None:
         """Vacía el historial en memoria. No afecta al log de auditoría."""
         self._history.clear()
+
+    # ─── Configuración en runtime (CU-06) ────────────────────
+    @property
+    def config(self) -> SecurityConfig:
+        """Configuración de seguridad actual."""
+        return self._config
+
+    def update_config(self, new_config: SecurityConfig) -> None:
+        """Aplica una nueva configuración de seguridad en runtime.
+
+        Reconstruye el validador con la nueva config para que las
+        comprobaciones tengan en cuenta los cambios. El historial y el
+        contexto conversacional no se ven afectados.
+        """
+        self._config = new_config
+        self._validator = CommandValidator(new_config)
 
     # ─── Generación con ciclo de re-generación ───────────────
     def generate(self, instruction: str) -> GenerationOutcome:
@@ -294,6 +311,23 @@ class Orchestrator:
             return (None, str(e))
 
         return (interpretation, "")
+
+    # ─── Modo dry-run (CU-03) ────────────────────────────────
+    def explain(self, command: str) -> tuple[Explanation | None, str]:
+        """Genera una explicación didáctica de un comando sin ejecutarlo.
+
+        Args:
+            command: Comando Nmap ya validado.
+
+        Returns:
+            Tupla (explanation, error_message). Si la llamada al LLM falla,
+            explanation es None y error_message describe el fallo.
+        """
+        try:
+            explanation = self._llm.explain_command(command)
+        except OllamaGenerationError as e:
+            return (None, str(e))
+        return (explanation, "")
 
     def _enforce_rate_limit(self) -> None:
         """Espera hasta que haya transcurrido el intervalo mínimo (RS-08)."""

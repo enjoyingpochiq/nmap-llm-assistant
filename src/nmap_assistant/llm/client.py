@@ -18,10 +18,17 @@ import json
 
 import httpx
 
+from nmap_assistant.llm.explanation import (
+    Explanation,
+    FlagExplanation,
+    parse_explanation,
+)
 from nmap_assistant.llm.interpretation import Interpretation, parse_interpretation
 from nmap_assistant.llm.prompts import (
+    SYSTEM_PROMPT_EXPLAIN,
     SYSTEM_PROMPT_GENERATE,
     SYSTEM_PROMPT_INTERPRET,
+    build_explain_prompt,
     build_generation_prompt,
     build_interpretation_prompt,
     build_regeneration_prompt,
@@ -244,3 +251,35 @@ class OllamaClient:
         data = self._post("/api/generate", payload, timeout=self.interpretation_timeout)
         raw = data.get("response", "").strip()
         return parse_interpretation(raw)
+
+    # ─── Explicación dry-run ─────────────────────────────────
+    def explain_command(self, command: str) -> Explanation:
+        """Genera una explicación didáctica de un comando Nmap (CU-03).
+
+        Args:
+            command: Comando Nmap ya validado.
+
+        Returns:
+            Explanation con resumen general y explicación por flag.
+
+        Raises:
+            OllamaGenerationError: Si la llamada al modelo falla.
+            OllamaTimeoutError: Si la inferencia supera el timeout.
+        """
+        prompt = build_explain_prompt(command)
+        payload = {
+            "model": self.model,
+            "system": SYSTEM_PROMPT_EXPLAIN,
+            "prompt": prompt,
+            "stream": False,
+            "keep_alive": self.keep_alive,
+            "format": "json",
+            "options": {
+                "temperature": self.temperature,
+                "num_predict": 800,
+            },
+        }
+        # Timeout intermedio: más que generación pero menos que interpretación.
+        data = self._post("/api/generate", payload, timeout=self.interpretation_timeout)
+        raw = data.get("response", "").strip()
+        return parse_explanation(raw)

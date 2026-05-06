@@ -9,6 +9,7 @@ from pathlib import Path
 from rich.console import Console
 
 from nmap_assistant.cli import InteractiveCLI
+from nmap_assistant.cli.legal import LegalNoticeManager
 from nmap_assistant.config import load_config
 from nmap_assistant.executor import NmapExecutor
 from nmap_assistant.history import JsonlAuditLog
@@ -29,7 +30,7 @@ def main() -> int:
     # requiere más tiempo en CPU.
     llm_gen_timeout = float(os.environ.get("NMAP_ASSISTANT_LLM_TIMEOUT", "180"))
     llm_interp_timeout = float(
-        os.environ.get("NMAP_ASSISTANT_LLM_INTERP_TIMEOUT", "900")
+        os.environ.get("NMAP_ASSISTANT_LLM_INTERP_TIMEOUT", "600")
     )
 
     # ── Configuración de seguridad ──
@@ -75,7 +76,14 @@ def main() -> int:
     )
 
     # ── Sesión interactiva ──
-    cli = InteractiveCLI(orchestrator=orchestrator, console=console)
+    legal_manager = LegalNoticeManager()
+    export_dir = Path(os.environ.get("NMAP_ASSISTANT_EXPORT_DIR", "/app/exports"))
+    cli = InteractiveCLI(
+        orchestrator=orchestrator,
+        console=console,
+        legal_manager=legal_manager,
+        export_dir=export_dir,
+    )
     cli.run()
     return 0
 

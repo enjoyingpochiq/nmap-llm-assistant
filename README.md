@@ -65,7 +65,7 @@ Tras editar el fichero, reinicia la aplicación.
 - [x] **Iteración 3:** Validador completo, ciclo de re-generación, rate limiting, configuración.
 - [x] **Iteración 4:** Interpretación de resultados y sugerencias (RF-05, RF-06).
 - [x] **Iteración 5:** Historial y contexto conversacional (RF-07, RF-10, RS-04, RNF-09).
-- [ ] **Iteración 6:** Aviso legal, configuración via CLI, dry-run, exportación.
+- [x] **Iteración 6:** Aviso legal (CU-05), dry-run (CU-03), exportación (CU-04), configuración via CLI (CU-06).
 - [ ] **Iteración 7:** Enmascaramiento de logs, pruebas finales.
 
 ## Desarrollo

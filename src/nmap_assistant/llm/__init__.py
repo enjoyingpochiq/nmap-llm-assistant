@@ -7,6 +7,11 @@ from nmap_assistant.llm.client import (
     OllamaTimeoutError,
 )
 from nmap_assistant.llm.context import ContextBuilder
+from nmap_assistant.llm.explanation import (
+    Explanation,
+    FlagExplanation,
+    parse_explanation,
+)
 from nmap_assistant.llm.interpretation import (
     Finding,
     Interpretation,
@@ -16,12 +21,15 @@ from nmap_assistant.llm.interpretation import (
 
 __all__ = [
     "ContextBuilder",
+    "Explanation",
     "Finding",
+    "FlagExplanation",
     "Interpretation",
     "OllamaClient",
     "OllamaConnectionError",
     "OllamaGenerationError",
     "OllamaTimeoutError",
     "Severity",
+    "parse_explanation",
     "parse_interpretation",
 ]
