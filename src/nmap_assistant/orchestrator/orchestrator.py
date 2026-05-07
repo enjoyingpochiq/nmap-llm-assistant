@@ -137,7 +137,7 @@ class Orchestrator:
         return self._history
 
     @property
-    def context_builder(self) -> "ContextBuilder":
+    def context_builder(self) -> ContextBuilder:
         """Constructor de contexto utilizado para los prompts."""
         return self._context_builder
 
@@ -342,15 +342,15 @@ class Orchestrator:
     def run_scan(
         self,
         instruction: str,
-        confirm: "callable[[ValidationResult], bool]",
-        confirm_public: "callable[[ValidationResult], bool] | None" = None,
+        confirm: callable[[ValidationResult], bool],
+        confirm_public: callable[[ValidationResult], bool] | None = None,
     ) -> ScanRecord:
         """Ejecuta el ciclo completo de un escaneo y registra el resultado."""
         record = self._run_scan_inner(instruction, confirm, confirm_public)
         self._record_history(record)
         return record
 
-    def record_history(self, record: "ScanRecord") -> None:
+    def record_history(self, record: ScanRecord) -> None:
         """Registra el resultado de un escaneo en el historial.
 
         Pensado para que la CLI lo invoque al final de cada turno cuando
@@ -422,8 +422,8 @@ class Orchestrator:
     def _run_scan_inner(
         self,
         instruction: str,
-        confirm: "callable[[ValidationResult], bool]",
-        confirm_public: "callable[[ValidationResult], bool] | None" = None,
+        confirm: callable[[ValidationResult], bool],
+        confirm_public: callable[[ValidationResult], bool] | None = None,
     ) -> ScanRecord:
         """Lógica del flujo principal, sin registro de historial."""
         generation = self.generate(instruction)

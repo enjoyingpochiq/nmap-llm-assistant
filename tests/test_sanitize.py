@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from nmap_assistant.llm.prompts import sanitize_nmap_output_for_llm
 
-
 SAMPLE_WITH_FINGERPRINT = """\
 Starting Nmap 7.95 ( https://nmap.org ) at 2026-05-05 14:21 UTC
 Nmap scan report for localhost (127.0.0.1)

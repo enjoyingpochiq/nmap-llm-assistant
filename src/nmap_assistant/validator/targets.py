@@ -62,7 +62,7 @@ class TargetValidator:
         for cidr in allowed_networks:
             try:
                 self._allowed_networks.append(ipaddress.ip_network(cidr, strict=False))
-            except ValueError:  # noqa: PERF203
+            except ValueError:
                 # Ignorar entradas malformadas; el usuario será notificado en
                 # la carga de configuración (iteración 6).
                 continue

@@ -20,7 +20,6 @@ import httpx
 
 from nmap_assistant.llm.explanation import (
     Explanation,
-    FlagExplanation,
     parse_explanation,
 )
 from nmap_assistant.llm.interpretation import Interpretation, parse_interpretation

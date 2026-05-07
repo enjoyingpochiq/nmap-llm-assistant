@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from nmap_assistant.history.audit import redact_sensitive
 from nmap_assistant.history.model import HistoryEntry, SessionHistory
 
-
 # Presupuesto de tokens para el contexto conversacional (excluyendo
 # system prompt y respuesta). LLaMA 3 8B tiene ~8K tokens de ventana;
 # dejamos ~2.5K para system prompt y ~1K para la respuesta.

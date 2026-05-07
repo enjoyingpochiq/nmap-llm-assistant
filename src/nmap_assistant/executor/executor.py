@@ -1,21 +1,29 @@
 """Ejecutor de comandos Nmap.
 
-En la iteración 2 implementa la ejecución básica del comando ya validado y
-la captura estructurada de su salida. La interrupción segura del escaneo
-(RF-11) se implementa de forma rudimentaria mediante señales; se completará
-en la iteración 6 con manejo robusto de KeyboardInterrupt desde la CLI.
+Implementa la ejecución del comando ya validado y la captura estructurada
+de su salida. Cumple RF-11 mediante un manejo robusto de la interrupción:
 
-Decisión de diseño: se utiliza ``subprocess`` directamente en lugar de
-``python-nmap``. Aunque python-nmap simplifica el parseo del XML de
-salida, expone peor el control sobre el proceso (timeouts, terminación
-limpia, captura de stderr). Como en esta iteración nos interesa la salida
-bruta para mostrarla al usuario, subprocess es suficiente.
+- Cuando el usuario pulsa Ctrl+C durante un escaneo, se envía SIGTERM
+  al grupo de procesos de Nmap. Si tras un breve plazo Nmap no termina,
+  se envía SIGKILL.
+- La salida parcial que Nmap haya producido hasta el momento de la
+  interrupción se conserva y se devuelve al orquestador, de modo que el
+  usuario no pierda información ya descubierta.
+
+Decisión de diseño: se utiliza ``subprocess.Popen`` directamente en
+lugar de ``python-nmap``. Aunque python-nmap simplifica el parseo del
+XML de salida, expone peor el control sobre el proceso: terminación
+limpia, captura de stderr y manejo de timeouts. Como ya disponemos de
+nuestro propio parser ligero (``executor/parser.py``), subprocess
+proporciona el control necesario sin dependencias adicionales.
 """
 
 from __future__ import annotations
 
+import os
 import signal
 import subprocess
+import threading
 from dataclasses import dataclass
 
 
@@ -32,7 +40,7 @@ class ExecutionResult:
         argv: Lista de argumentos efectivos.
         return_code: Código de salida del proceso Nmap.
         stdout: Salida estándar (texto bruto del informe Nmap).
-        stderr: Salida de error (mensajes de Nmap o avisos).
+        stderr: Salida de error.
         was_interrupted: True si la ejecución fue cancelada por el usuario
             (RF-11). En ese caso, stdout puede contener datos parciales.
         timed_out: True si la ejecución superó el timeout.
@@ -62,10 +70,19 @@ class NmapExecutor:
     Args:
         default_timeout: Timeout por defecto en segundos. Puede sobrescribirse
             en cada llamada a ``execute``.
+        graceful_termination_seconds: Tiempo que se concede a Nmap para
+            terminar limpiamente tras enviarle SIGTERM antes de recurrir
+            a SIGKILL. RF-11 requiere preservar resultados parciales,
+            que Nmap escupe por stdout al recibir SIGTERM.
     """
 
-    def __init__(self, default_timeout: float = 600.0) -> None:
+    def __init__(
+        self,
+        default_timeout: float = 600.0,
+        graceful_termination_seconds: float = 5.0,
+    ) -> None:
         self.default_timeout = default_timeout
+        self.graceful_termination_seconds = graceful_termination_seconds
 
     def execute(
         self,
@@ -94,44 +111,94 @@ class NmapExecutor:
         command_str = " ".join(argv)
 
         try:
-            # start_new_session=True crea un grupo de procesos propio, lo que
-            # permite enviar SIGTERM a todo el árbol si hay que cancelar.
-            proc = subprocess.run(  # noqa: S603 — argv ya validado por CommandValidator
+            # start_new_session=True crea un grupo de procesos propio,
+            # lo que permite enviar señales a todo el árbol con
+            # os.killpg() y capturarlas si el usuario interrumpe la
+            # CLI.
+            proc = subprocess.Popen(
                 argv,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=effective_timeout,
-                check=False,
                 start_new_session=True,
             )
         except FileNotFoundError as e:
             raise ExecutionError(
                 "El binario 'nmap' no se encuentra en el PATH del contenedor."
             ) from e
-        except subprocess.TimeoutExpired as e:
+
+        # ── Esperar al proceso, gestionando interrupción y timeout ──
+        try:
+            stdout, stderr = proc.communicate(timeout=effective_timeout)
+            return ExecutionResult(
+                command=command_str,
+                argv=argv,
+                return_code=proc.returncode,
+                stdout=stdout or "",
+                stderr=stderr or "",
+            )
+        except subprocess.TimeoutExpired:
+            stdout, stderr = self._terminate_and_collect(proc)
             return ExecutionResult(
                 command=command_str,
                 argv=argv,
                 return_code=-signal.SIGTERM,
-                stdout=e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or ""),
-                stderr=e.stderr.decode() if isinstance(e.stderr, bytes) else (e.stderr or ""),
+                stdout=stdout,
+                stderr=stderr,
                 timed_out=True,
             )
         except KeyboardInterrupt:
-            # Manejo rudimentario de RF-11; se mejorará en iteración 6.
+            # RF-11: el usuario ha pulsado Ctrl+C. Terminamos Nmap
+            # limpiamente para que escupa los resultados parciales y
+            # los devolvemos al orquestador.
+            stdout, stderr = self._terminate_and_collect(proc)
             return ExecutionResult(
                 command=command_str,
                 argv=argv,
                 return_code=-signal.SIGINT,
-                stdout="",
-                stderr="Ejecución interrumpida por el usuario.",
+                stdout=stdout,
+                stderr=stderr,
                 was_interrupted=True,
             )
 
-        return ExecutionResult(
-            command=command_str,
-            argv=argv,
-            return_code=proc.returncode,
-            stdout=proc.stdout or "",
-            stderr=proc.stderr or "",
-        )
+    # ─── Terminación segura ──────────────────────────────────
+    def _terminate_and_collect(
+        self, proc: subprocess.Popen
+    ) -> tuple[str, str]:
+        """Envía SIGTERM al grupo de procesos y recoge la salida.
+
+        Si Nmap no termina en ``graceful_termination_seconds``, se envía
+        SIGKILL. Tanto Nmap como sus hijos se interrumpen porque el
+        proceso se lanzó con ``start_new_session=True``.
+        """
+        # Lanzar la lectura de pipes en un hilo aparte para no bloquear
+        # mientras esperamos a que Nmap termine.
+        collected: dict[str, str] = {"stdout": "", "stderr": ""}
+
+        def _drain() -> None:
+            try:
+                out, err = proc.communicate()
+            except Exception:
+                return
+            collected["stdout"] = out or ""
+            collected["stderr"] = err or ""
+
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            # El proceso ya había terminado, o no podemos señalarlo.
+            pass
+
+        drainer = threading.Thread(target=_drain, daemon=True)
+        drainer.start()
+        drainer.join(timeout=self.graceful_termination_seconds)
+
+        # Si todavía sigue vivo, mano dura.
+        if proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            drainer.join(timeout=2.0)
+
+        return collected["stdout"], collected["stderr"]

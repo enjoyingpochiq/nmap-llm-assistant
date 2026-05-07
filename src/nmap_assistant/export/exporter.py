@@ -16,7 +16,6 @@ Decisiones de diseño:
 from __future__ import annotations
 
 import re
-from datetime import datetime
 from enum import Enum
 from pathlib import Path
 
@@ -85,13 +84,13 @@ def _render_pdf(entry: HistoryEntry, output_path: Path) -> None:
     """
     try:
         from reportlab.lib.pagesizes import A4
-        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
         from reportlab.lib.units import cm
         from reportlab.platypus import (
             Paragraph,
+            Preformatted,
             SimpleDocTemplate,
             Spacer,
-            Preformatted,
         )
     except ImportError as e:
         raise ExportError(

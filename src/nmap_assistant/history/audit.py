@@ -22,13 +22,22 @@ logger = logging.getLogger(__name__)
 
 
 # ─── Enmascaramiento de datos sensibles (RNF-09) ─────────────
-# Patrones simples que se aplican a la salida de Nmap antes de escribirla
-# en el log. Se busca lo que con más frecuencia exponen los scripts NSE.
-# La lista no es exhaustiva ni pretende serlo: la primera línea de
-# defensa es no usar scripts NSE de credenciales sin necesidad.
+# Patrones que se aplican a la salida de Nmap antes de escribirla en el
+# log. Los scripts NSE pueden volcar credenciales en distintos formatos;
+# los siguientes patrones cubren los casos más comunes. La lista no es
+# exhaustiva: la primera línea de defensa es no usar scripts NSE de
+# credenciales sin necesidad.
 _REDACTION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    # password=... / pass=... / passwd=...
+    # password=... / pass=... / passwd=...  (formato key=value)
     (re.compile(r"(?i)(pass(?:word|wd)?\s*[=:]\s*)\S+"), r"\1[REDACTED]"),
+    # NSE smb/auth: lineas con "valid credentials" o "Login was successful"
+    (
+        re.compile(
+            r"(?i)(login|user(?:name)?|account)\s*[=:]\s*(\S+)\s+"
+            r"(?:and\s+)?(pass(?:word|wd)?)\s*[=:]\s*\S+"
+        ),
+        r"\1=\2 \3=[REDACTED]",
+    ),
     # Authorization headers
     (re.compile(r"(?i)(authorization\s*:\s*\S+\s+)\S+"), r"\1[REDACTED]"),
     # Bearer tokens / API keys
@@ -36,6 +45,23 @@ _REDACTION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?i)(api[_-]?key\s*[=:]\s*)\S+"), r"\1[REDACTED]"),
     # Hashes NTLM/MD5/SHA visibles que NSE puede volcar
     (re.compile(r"\b[A-Fa-f0-9]{32,128}\b"), "[REDACTED-HASH]"),
+    # Cookies y tokens de sesión
+    (re.compile(r"(?i)(set-cookie\s*:\s*[^=]+=)\S+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(session[_-]?(?:id|token)\s*[=:]\s*)\S+"), r"\1[REDACTED]"),
+    # NTLM auth strings (formato común DOMAIN\user:hash)
+    (
+        re.compile(r"(\S+\\\S+:)([A-Fa-f0-9:]{20,})"),
+        r"\1[REDACTED-NTLM]",
+    ),
+    # Private keys
+    (
+        re.compile(
+            r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----.*?"
+            r"-----END (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----",
+            re.DOTALL,
+        ),
+        "[REDACTED-PRIVATE-KEY]",
+    ),
 ]
 
 

@@ -73,7 +73,6 @@ DEFAULT_ALLOWED_FLAGS: frozenset[str] = frozenset(
         "--min-parallelism",
         "--min-rate",
         "--max-rate",
-        "--top-ports",
     }
 )
 

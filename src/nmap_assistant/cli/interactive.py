@@ -24,7 +24,7 @@ from rich.prompt import Confirm, Prompt
 from rich.syntax import Syntax
 from rich.table import Table
 
-from nmap_assistant.cli.legal import LegalNoticeManager, LEGAL_NOTICE_TEXT
+from nmap_assistant.cli.legal import LEGAL_NOTICE_TEXT, LegalNoticeManager
 from nmap_assistant.config import SecurityConfig
 from nmap_assistant.executor import ExecutionResult
 from nmap_assistant.export import ExportError, ExportFormat, export_entry

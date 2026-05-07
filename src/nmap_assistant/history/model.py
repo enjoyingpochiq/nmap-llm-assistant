@@ -17,7 +17,7 @@ Decisiones de diseño:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 
 
@@ -92,10 +92,10 @@ class HistoryEntry:
         rejection_reason: str = "",
         discovered: list[dict] | None = None,
         script_output: str = "",
-    ) -> "HistoryEntry":
+    ) -> HistoryEntry:
         """Construye una entrada con timestamp UTC actual."""
         return cls(
-            timestamp=datetime.now(timezone.utc),
+            timestamp=datetime.now(UTC),
             instruction=instruction,
             command=command,
             status=status,

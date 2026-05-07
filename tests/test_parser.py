@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from nmap_assistant.executor import parse_nmap_output
 
-
 # ─── Salidas de ejemplo (extraídas de ejecuciones reales) ────
 SAMPLE_BASIC = """\
 Starting Nmap 7.95 ( https://nmap.org ) at 2026-05-03 10:51 UTC

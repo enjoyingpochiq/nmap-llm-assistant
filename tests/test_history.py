@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from nmap_assistant.history import (
@@ -111,6 +111,41 @@ class TestRedaction:
         # Hex corto (típico en MAC parcial, etc.) no debe redactarse.
         out = redact_sensitive("abc123")
         assert out == "abc123"
+
+    def test_session_cookie(self) -> None:
+        out = redact_sensitive("Set-Cookie: PHPSESSID=abcdef123456789; Path=/")
+        assert "abcdef123456789" not in out
+
+    def test_session_token(self) -> None:
+        out = redact_sensitive("session_token=xyz_secret_value_12345")
+        assert "xyz_secret_value_12345" not in out
+
+    def test_ntlm_format(self) -> None:
+        # Formato típico NSE: DOMAIN\user:hash:hash
+        out = redact_sensitive(
+            "DOMAIN\\admin:aad3b435b51404eeaad3b435b51404ee:31d6cfe0d16ae931b73c59d7e0c089c0"
+        )
+        assert "aad3b435b51404ee" not in out
+
+    def test_private_key_block(self) -> None:
+        text = (
+            "Some preamble\n"
+            "-----BEGIN RSA PRIVATE KEY-----\n"
+            "MIIEpAIBAAKCAQEAvxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+            "abcdefghijklmnopqrstuvwxyz0123456789\n"
+            "-----END RSA PRIVATE KEY-----\n"
+            "Trailing text"
+        )
+        out = redact_sensitive(text)
+        assert "MIIEpAIBAAKCAQEA" not in out
+        assert "[REDACTED-PRIVATE-KEY]" in out
+        # Lo no sensible se conserva
+        assert "Some preamble" in out
+        assert "Trailing text" in out
+
+    def test_login_with_password(self) -> None:
+        out = redact_sensitive("login=admin password=hunter2")
+        assert "hunter2" not in out
 
 
 # ─── JsonlAuditLog ────────────────────────────────────────────

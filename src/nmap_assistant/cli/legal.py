@@ -8,7 +8,7 @@ repetirse en ejecuciones posteriores.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 # Ruta del fichero de marca de aceptación. Se persiste en el volumen de
@@ -84,7 +84,7 @@ class LegalNoticeManager:
         fichero ya implica aceptación.
         """
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        timestamp = datetime.now(timezone.utc).isoformat()
+        timestamp = datetime.now(UTC).isoformat()
         self.path.write_text(
             f"Aceptado el {timestamp}\n",
             encoding="utf-8",

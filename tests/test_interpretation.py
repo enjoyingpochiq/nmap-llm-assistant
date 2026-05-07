@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from nmap_assistant.llm import (
     Finding,
-    Interpretation,
     Severity,
     parse_interpretation,
 )

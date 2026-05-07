@@ -5,11 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from nmap_assistant.config import SecurityConfig, load_config
-from nmap_assistant.config.model import (
-    DEFAULT_ALLOWED_FLAGS,
-    DEFAULT_ALLOWED_NETWORKS,
-    DEFAULT_ALLOWED_NSE_CATEGORIES,
-)
 
 
 class TestSecurityConfigDefaults:
