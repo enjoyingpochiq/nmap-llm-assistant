@@ -144,6 +144,12 @@ class InteractiveCLI:
             self._handle_export(rest)
         elif cmd in {":config", ":cfg"}:
             self._handle_config(rest)
+        elif cmd in {":feedback", ":fb"}:
+            self._handle_feedback(rest)
+        elif cmd in {":correct"}:
+            self._handle_correct(rest)
+        elif cmd in {":cache"}:
+            self._handle_cache(rest)
         elif cmd in {":help", ":?"}:
             self._print_help()
         else:
@@ -456,6 +462,112 @@ class InteractiveCLI:
             f"[bold green]✓[/bold green] {key} = [cyan]{value}[/cyan] aplicado."
         )
 
+    # ─── Feedback (bucle de aprendizaje en contexto) ─────────
+    def _handle_feedback(self, args: str) -> None:
+        """Procesa el comando :feedback bad.
+
+        Registra una señal negativa sobre el último comando generado e
+        invalida la entrada cacheada correspondiente.
+        """
+        signal = args.strip().lower()
+        if signal not in {"bad", "wrong", "incorrect", "malo"}:
+            self._console.print(
+                "[yellow]Uso:[/yellow] [bold]:feedback bad[/bold]\n"
+                "[dim]Para aportar el comando correcto, usa "
+                "[bold]:correct <comando>[/bold].[/dim]"
+            )
+            return
+        ok = self._orchestrator.record_bad_feedback()
+        if not ok:
+            self._console.print(
+                "[yellow]El feedback está deshabilitado en la configuración.[/yellow]"
+            )
+            return
+        self._console.print(
+            "[bold green]✓[/bold green] Señal negativa registrada. "
+            "Si quieres, escribe el comando correcto con "
+            "[cyan]:correct <comando>[/cyan]."
+        )
+
+    def _handle_correct(self, args: str) -> None:
+        """Procesa el comando :correct <comando>.
+
+        El usuario aporta el comando correcto para la última instrucción.
+        La corrección se almacena y se inyectará como ejemplo few-shot
+        en futuras llamadas al LLM.
+        """
+        correction = args.strip()
+        if not correction:
+            self._console.print(
+                "[yellow]Uso:[/yellow] [bold]:correct <comando_correcto>[/bold]"
+            )
+            return
+        # La instrucción a la que aplica es la última procesada.
+        last_instruction = self._orchestrator._last_instruction
+        if not last_instruction:
+            self._console.print(
+                "[yellow]No hay instrucción reciente a la que aplicar la "
+                "corrección. Lanza primero una instrucción.[/yellow]"
+            )
+            return
+        ok = self._orchestrator.record_correction(last_instruction, correction)
+        if not ok:
+            self._console.print(
+                "[yellow]El feedback está deshabilitado en la configuración.[/yellow]"
+            )
+            return
+        self._console.print(
+            f"[bold green]✓[/bold green] Corrección registrada para:\n"
+            f"  [dim]{last_instruction}[/dim]\n"
+            f"  → [cyan]{correction}[/cyan]\n"
+            f"[dim]Se incluirá como ejemplo en futuras generaciones.[/dim]"
+        )
+
+    # ─── Caché de generación ─────────────────────────────────
+    def _handle_cache(self, args: str) -> None:
+        """Procesa el comando :cache [stats|clear].
+
+        Sin argumentos muestra estadísticas. Con 'clear' vacía la caché.
+        """
+        sub = args.strip().lower()
+        cache = self._orchestrator.command_cache
+        if cache is None:
+            self._console.print(
+                "[yellow]La caché está deshabilitada en la configuración.[/yellow]"
+            )
+            return
+
+        if sub in {"", "stats"}:
+            stats = cache.stats()
+            fb_stats = (
+                self._orchestrator.feedback_store.stats()
+                if self._orchestrator.feedback_store is not None
+                else None
+            )
+            body = (
+                f"[bold]Caché de generaciones:[/bold]\n"
+                f"  Entradas almacenadas: {stats['entries']}\n"
+                f"  Impactos totales:     {stats['total_hits']}\n"
+                f"  Huella de configuración: {stats['config_fingerprint']}"
+            )
+            if fb_stats is not None:
+                body += (
+                    f"\n\n[bold]Feedback del usuario:[/bold]\n"
+                    f"  Correcciones guardadas:  {fb_stats['corrections']}\n"
+                    f"  Señales negativas:       {fb_stats['negative_signals']}"
+                )
+            self._console.print(
+                Panel(body, title="[bold]Estadísticas[/bold]", border_style="cyan")
+            )
+        elif sub == "clear":
+            cache.clear()
+            self._console.print("[dim]Caché vaciada.[/dim]")
+        else:
+            self._console.print(
+                f"[yellow]Subcomando desconocido:[/yellow] {sub}\n"
+                f"Disponibles: stats (por defecto), clear"
+            )
+
     def _show_debug_context(self) -> None:
         """Muestra el bloque de contexto que se enviaría al LLM en el siguiente turno.
 
@@ -526,6 +638,9 @@ class InteractiveCLI:
                 "  [cyan]:history[/cyan]            ([cyan]:h[/cyan])  – Muestra el historial de la sesión.\n"
                 "  [cyan]:clear[/cyan]              ([cyan]:c[/cyan])  – Vacía el historial.\n"
                 "  [cyan]:config [...][/cyan]       ([cyan]:cfg[/cyan]) – Muestra o modifica la configuración.\n"
+                "  [cyan]:feedback bad[/cyan]       ([cyan]:fb[/cyan]) – Marca el último comando como incorrecto.\n"
+                "  [cyan]:correct <comando>[/cyan]   – Aporta el comando correcto para la última instrucción.\n"
+                "  [cyan]:cache [stats|clear][/cyan] – Estadísticas o limpieza de la caché.\n"
                 "  [cyan]:debug-context[/cyan]      ([cyan]:dc[/cyan]) – Muestra el contexto que se envía al LLM.\n"
                 "  [cyan]:help[/cyan]               ([cyan]:?[/cyan])  – Muestra esta ayuda.\n"
                 "  [cyan]exit[/cyan]                – Finaliza la sesión.\n\n"
@@ -544,14 +659,33 @@ class InteractiveCLI:
     # ─── Manejo de una instrucción ───────────────────────────
     def _handle_instruction(self, instruction: str) -> None:
         # ── Fase 1: generación + re-generaciones ──
-        self._console.print(
-            "\n[dim]Generando comando con el LLM "
-            "(la inferencia en CPU puede tardar 30-90 s)...[/dim]"
-        )
-        with self._console.status(
-            "[cyan]Esperando al modelo...[/cyan]", spinner="dots"
-        ):
+        # Si la caché está activa, primero consultamos; sólo si falla
+        # hablaremos con el LLM, así que el mensaje al usuario varía.
+        cache = self._orchestrator.command_cache
+        cache_lookup = None
+        if cache is not None:
+            cache_lookup = cache.lookup(instruction)
+            # NB: el lookup ya incrementó el contador. La generación
+            # volverá a consultar la caché y aplicará la validación; en
+            # ese momento devuelve cache_hit=True si pasa. El doble
+            # lookup tiene coste despreciable (un dict get) y nos
+            # permite informar al usuario antes de bloquear.
+
+        if cache_lookup is not None:
+            self._console.print(
+                f"\n[dim]Caché: comando recuperado de una generación previa "
+                f"({cache_lookup.hits + 1} usos). Sin llamada al LLM.[/dim]"
+            )
             generation = self._orchestrator.generate(instruction)
+        else:
+            self._console.print(
+                "\n[dim]Generando comando con el LLM "
+                "(la inferencia en CPU puede tardar 30-90 s)...[/dim]"
+            )
+            with self._console.status(
+                "[cyan]Esperando al modelo...[/cyan]", spinner="dots"
+            ):
+                generation = self._orchestrator.generate(instruction)
 
         if len(generation.attempts) > 1:
             self._show_regeneration_trace(generation)

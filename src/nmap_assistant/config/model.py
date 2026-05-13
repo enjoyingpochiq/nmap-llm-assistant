@@ -12,6 +12,7 @@ Cubre los requisitos de seguridad configurables:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import Enum
 
 # ─── Listas blancas por defecto ──────────────────────────────
 # Selección conservadora orientada a escaneos legítimos. Excluye flags que
@@ -119,6 +120,37 @@ DEFAULT_ALLOWED_NETWORKS: tuple[str, ...] = (
 )
 
 
+# ─── Perfil de despliegue ────────────────────────────────────
+class DeploymentProfile(str, Enum):
+    """Perfil de despliegue del sistema.
+
+    Define el conjunto de optimizaciones y módulos opcionales que el
+    sistema activa al arranque en función del hardware disponible.
+
+    - ``cpu_only``: ejecución sin aceleración hardware. Inferencia en CPU,
+      no se activa el RAG semántico (los embeddings serían un cuello de
+      botella). Es el perfil de referencia y el que se usa durante el
+      desarrollo. Compatible con cualquier máquina que cumpla los
+      requisitos mínimos.
+
+    - ``gpu_accelerated``: ejecución con GPU dedicada (CUDA). Se asume
+      VRAM suficiente para cargar simultáneamente el modelo de
+      generación y un modelo de embeddings. Activa el RAG semántico,
+      permite usar modelos más grandes por defecto, y reduce los
+      timeouts.
+
+    El perfil NO se detecta automáticamente: es una decisión explícita
+    del operador, declarada en ``profile`` dentro de ``security.yaml`` o
+    en la variable de entorno ``NMAP_ASSISTANT_PROFILE``. Esta decisión
+    de diseño favorece la transparencia y permite forzar el modo
+    ``cpu_only`` aun cuando exista GPU disponible (útil para pruebas
+    comparativas, validación y reproducibilidad).
+    """
+
+    CPU_ONLY = "cpu_only"
+    GPU_ACCELERATED = "gpu_accelerated"
+
+
 # ─── Estructura de configuración ─────────────────────────────
 @dataclass
 class SecurityConfig:
@@ -137,6 +169,9 @@ class SecurityConfig:
             (RS-08). 0 desactiva el rate limiting.
         max_regeneration_attempts: Número máximo de re-intentos cuando el
             validador rechaza un comando generado por el LLM (RF-02).
+        profile: Perfil de despliegue (CPU-only o con GPU).
+        cache_enabled: Habilita la caché exacta de generaciones.
+        feedback_enabled: Habilita el feedback loop con few-shot dinámico.
     """
 
     extra_allowed_flags: frozenset[str] = field(default_factory=frozenset)
@@ -145,6 +180,9 @@ class SecurityConfig:
     extra_allowed_nse_categories: frozenset[str] = field(default_factory=frozenset)
     rate_limit_seconds: float = 5.0
     max_regeneration_attempts: int = 3
+    profile: DeploymentProfile = DeploymentProfile.CPU_ONLY
+    cache_enabled: bool = True
+    feedback_enabled: bool = True
 
     @property
     def allowed_flags(self) -> frozenset[str]:

@@ -17,11 +17,17 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum
 
+from nmap_assistant.cache import CacheHit, CommandCache
 from nmap_assistant.config import SecurityConfig
 from nmap_assistant.executor import (
     ExecutionResult,
     NmapExecutor,
     parse_nmap_output,
+)
+from nmap_assistant.feedback import (
+    CorrectionExample,
+    FeedbackStore,
+    build_fewshot_block,
 )
 from nmap_assistant.history import (
     EntryStatus,
@@ -77,12 +83,15 @@ class GenerationOutcome:
         public_target_pending: True si la última validación fue rechazada
             por objetivo público y se está pendiente de la decisión del
             usuario para autorizarlo.
+        cache_hit: True si el comando se devolvió desde la caché sin
+            invocar al LLM. La validación se aplica igualmente.
     """
 
     validation: ValidationResult | None = None
     attempts: list[GenerationAttempt] = field(default_factory=list)
     error_message: str = ""
     public_target_pending: bool = False
+    cache_hit: bool = False
 
 
 @dataclass
@@ -110,6 +119,12 @@ class Orchestrator:
             disco (sólo se mantiene en memoria).
         context_builder: Constructor del contexto conversacional. Si None,
             se usa uno con valores por defecto.
+        command_cache: Caché exacta de generaciones. Si None y
+            ``config.cache_enabled`` es True, se crea una en memoria. Si
+            ``config.cache_enabled`` es False, se ignora.
+        feedback_store: Almacén de correcciones para few-shot dinámico.
+            Si None y ``config.feedback_enabled`` es True, se crea uno en
+            memoria.
     """
 
     def __init__(
@@ -120,6 +135,8 @@ class Orchestrator:
         config: SecurityConfig,
         audit_log: JsonlAuditLog | None = None,
         context_builder: ContextBuilder | None = None,
+        command_cache: CommandCache | None = None,
+        feedback_store: FeedbackStore | None = None,
     ) -> None:
         self._llm = llm_client
         self._validator = validator
@@ -129,6 +146,30 @@ class Orchestrator:
         self._context_builder = context_builder or ContextBuilder()
         self._history = SessionHistory()
         self._last_scan_time: float = 0.0
+
+        # Caché y feedback son opcionales y dependen de la configuración.
+        # Importante: usar 'is None' en lugar de 'or' porque tanto
+        # CommandCache como FeedbackStore evalúan a "falsy" cuando están
+        # vacíos (por su __len__), lo que provocaría que se ignorase la
+        # instancia pasada por el llamante.
+        if config.cache_enabled:
+            self._command_cache = (
+                command_cache if command_cache is not None else CommandCache()
+            )
+        else:
+            self._command_cache = None
+        if config.feedback_enabled:
+            self._feedback_store = (
+                feedback_store if feedback_store is not None else FeedbackStore()
+            )
+        else:
+            self._feedback_store = None
+
+        # Última instrucción procesada por la CLI (para el feedback
+        # implícito vía :feedback bad cuando no se aporta el comando
+        # correcto inmediatamente).
+        self._last_instruction: str = ""
+        self._last_generated_command: str = ""
 
     # ─── Acceso al historial ─────────────────────────────────
     @property
@@ -144,6 +185,52 @@ class Orchestrator:
     def clear_history(self) -> None:
         """Vacía el historial en memoria. No afecta al log de auditoría."""
         self._history.clear()
+
+    # ─── Caché y feedback (acceso desde la CLI) ──────────────
+    @property
+    def command_cache(self) -> CommandCache | None:
+        """Caché de generaciones, o None si está deshabilitada."""
+        return self._command_cache
+
+    @property
+    def feedback_store(self) -> FeedbackStore | None:
+        """Almacén de feedback, o None si está deshabilitado."""
+        return self._feedback_store
+
+    def record_correction(self, instruction: str, command: str) -> bool:
+        """Registra una corrección del usuario para una instrucción.
+
+        Returns:
+            True si se registró, False si el feedback está deshabilitado.
+        """
+        if self._feedback_store is None:
+            return False
+        self._feedback_store.add_correction(instruction, command)
+        # Si hay caché activa, la corrección sobrescribe la entrada
+        # cacheada (si la hubiere) para que la próxima vez se devuelva
+        # el comando correcto en lugar del incorrecto.
+        if self._command_cache is not None:
+            self._command_cache.store(instruction, command)
+        return True
+
+    def record_bad_feedback(self) -> bool:
+        """Marca el último comando generado como incorrecto sin aportar
+        corrección. Invalida la entrada cacheada correspondiente.
+
+        Returns:
+            True si se registró señal negativa, False si feedback off.
+        """
+        if self._feedback_store is None:
+            return False
+        self._feedback_store.mark_bad()
+        # Invalidamos la entrada cacheada del último comando para que no
+        # se devuelva en futuras consultas (al usuario no le gustó).
+        if (
+            self._command_cache is not None
+            and self._last_instruction
+        ):
+            self._command_cache.invalidate(self._last_instruction)
+        return True
 
     # ─── Configuración en runtime (CU-06) ────────────────────
     @property
@@ -165,13 +252,53 @@ class Orchestrator:
     def generate(self, instruction: str) -> GenerationOutcome:
         """Genera un comando Nmap, reintentando ante rechazos del validador.
 
-        Implementa el ciclo de re-generación de RF-02 y la inclusión del
-        contexto conversacional (RF-10).
+        Flujo:
+        1. Consulta a la caché exacta. Si hay impacto y el comando
+           cacheado pasa el validador con la configuración actual, se
+           devuelve directamente sin invocar al LLM.
+        2. Si no hay impacto, se construye el contexto (historial
+           conversacional + ejemplos few-shot del feedback del usuario)
+           y se llama al LLM.
+        3. Si el comando es válido, se almacena en la caché para
+           futuras llamadas.
+        4. Si el validador rechaza, se entra en el ciclo de re-generación
+           (RF-02) hasta agotar intentos.
+
+        Implementa RF-02, RF-10 y el sistema de caché de Iteración 8.
         """
         outcome = GenerationOutcome()
-        context = self._context_builder.build(self._history)
 
-        # ── Primer intento ──
+        # Recordamos la última instrucción para que el feedback "bad"
+        # sepa a qué comando invalidar.
+        self._last_instruction = instruction
+
+        # ── (1) Consulta a la caché ──
+        if self._command_cache is not None:
+            hit = self._command_cache.lookup(instruction)
+            if hit is not None:
+                validation = self._validator.validate(hit.command)
+                outcome.attempts.append(
+                    GenerationAttempt(
+                        raw_command=hit.command,
+                        validation=validation,
+                        rejection_reason=(
+                            validation.message if not validation.is_valid else ""
+                        ),
+                    )
+                )
+                outcome.validation = validation
+                if validation.is_valid:
+                    outcome.cache_hit = True
+                    self._last_generated_command = hit.command
+                    return outcome
+                # Si la entrada cacheada ya no pasa la validación,
+                # la invalidamos y continuamos con el LLM.
+                self._command_cache.invalidate(instruction)
+
+        # ── (2) Construcción del contexto (historial + feedback) ──
+        context = self._build_augmented_context()
+
+        # ── Primer intento de generación ──
         try:
             raw = self._llm.generate_command(instruction, context=context)
         except OllamaGenerationError as e:
@@ -189,6 +316,8 @@ class Orchestrator:
         outcome.validation = validation
 
         if validation.is_valid:
+            self._store_in_cache(instruction, raw)
+            self._last_generated_command = raw
             return outcome
 
         if validation.reason == RejectionReason.PUBLIC_TARGET:
@@ -220,12 +349,39 @@ class Orchestrator:
             outcome.validation = validation
 
             if validation.is_valid:
+                self._store_in_cache(instruction, raw)
+                self._last_generated_command = raw
                 return outcome
             if validation.reason == RejectionReason.PUBLIC_TARGET:
                 outcome.public_target_pending = True
                 return outcome
 
         return outcome
+
+    def _build_augmented_context(self) -> str:
+        """Construye el contexto del LLM combinando historial y feedback.
+
+        El bloque de feedback (ejemplos few-shot) se antepone al de
+        conversación, ya que las correcciones del usuario tienen mayor
+        peso que turnos anteriores: marcan preferencias persistentes,
+        no datos puntuales.
+        """
+        parts: list[str] = []
+        if self._feedback_store is not None:
+            examples = self._feedback_store.latest_examples()
+            block = build_fewshot_block(examples)
+            if block:
+                parts.append(block)
+        conv_block = self._context_builder.build(self._history)
+        if conv_block:
+            parts.append(conv_block)
+        return "\n\n".join(parts)
+
+    def _store_in_cache(self, instruction: str, command: str) -> None:
+        """Inserta en caché si está habilitada."""
+        if self._command_cache is not None:
+            self._command_cache.store(instruction, command)
+
 
     # ─── Autorización de objetivo público ────────────────────
     def authorize_public_target(

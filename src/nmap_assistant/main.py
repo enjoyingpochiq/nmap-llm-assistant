@@ -8,10 +8,12 @@ from pathlib import Path
 
 from rich.console import Console
 
+from nmap_assistant.cache import CommandCache, compute_config_fingerprint
 from nmap_assistant.cli import InteractiveCLI
 from nmap_assistant.cli.legal import LegalNoticeManager
 from nmap_assistant.config import load_config
 from nmap_assistant.executor import NmapExecutor
+from nmap_assistant.feedback import FeedbackStore
 from nmap_assistant.history import JsonlAuditLog
 from nmap_assistant.llm import OllamaClient, OllamaConnectionError
 from nmap_assistant.orchestrator import Orchestrator
@@ -38,7 +40,8 @@ def main() -> int:
     console.print(
         f"[dim]Configuración cargada: "
         f"{len(config.allowed_flags)} flags permitidos, "
-        f"{len(config.allowed_networks)} redes autorizadas.[/dim]"
+        f"{len(config.allowed_networks)} redes autorizadas. "
+        f"Perfil: {config.profile.value}.[/dim]"
     )
 
     # ── Health check ──
@@ -67,12 +70,39 @@ def main() -> int:
     # ── Construcción de los componentes ──
     validator = CommandValidator(config=config)
     executor = NmapExecutor(default_timeout=nmap_timeout)
+
+    # Caché y feedback con persistencia opcional en disco. Se almacenan
+    # bajo /app/state/ (volumen Docker) para sobrevivir a reinicios.
+    state_dir = Path(os.environ.get("NMAP_ASSISTANT_STATE_DIR", "/app/state"))
+    command_cache = None
+    feedback_store = None
+    if config.cache_enabled:
+        command_cache = CommandCache(
+            persistence_path=state_dir / "cache.json",
+            config_fingerprint=compute_config_fingerprint(config),
+        )
+        console.print(
+            f"[dim]Caché activa: {len(command_cache)} entradas reutilizables.[/dim]"
+        )
+    if config.feedback_enabled:
+        feedback_store = FeedbackStore(
+            persistence_path=state_dir / "feedback.json",
+        )
+        fb_stats = feedback_store.stats()
+        if fb_stats["corrections"]:
+            console.print(
+                f"[dim]Feedback cargado: "
+                f"{fb_stats['corrections']} correcciones disponibles.[/dim]"
+            )
+
     orchestrator = Orchestrator(
         llm_client=llm_client,
         validator=validator,
         executor=executor,
         config=config,
         audit_log=audit_log,
+        command_cache=command_cache,
+        feedback_store=feedback_store,
     )
 
     # ── Sesión interactiva ──

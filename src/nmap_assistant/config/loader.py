@@ -3,16 +3,23 @@
 Si el fichero de configuración no existe, se crea uno con valores por
 defecto. El usuario puede editarlo para ampliar la lista blanca de flags,
 añadir redes autorizadas, ajustar el rate limiting, etc.
+
+La variable de entorno ``NMAP_ASSISTANT_PROFILE`` puede usarse para
+forzar el perfil de despliegue (cpu_only o gpu_accelerated)
+independientemente del valor escrito en el YAML. Esto facilita las
+pruebas comparativas entre perfiles sin tener que editar la
+configuración cada vez.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 import yaml
 
-from nmap_assistant.config.model import SecurityConfig
+from nmap_assistant.config.model import DeploymentProfile, SecurityConfig
 
 _DEFAULT_CONFIG_PATH = Path("/app/config/security.yaml")
 
@@ -52,6 +59,34 @@ rate_limit_seconds: 5.0
 # Número máximo de intentos de re-generación cuando el validador rechaza
 # un comando generado por el LLM (RF-02).
 max_regeneration_attempts: 3
+
+# ─── Perfil de despliegue ────────────────────────────────────
+# Define las optimizaciones y módulos opcionales activos al arranque
+# según el hardware disponible.
+#
+#   cpu_only          - Inferencia 100% en CPU. Sin RAG semántico.
+#                       Compatible con cualquier equipo que cumpla los
+#                       requisitos mínimos. Modo por defecto.
+#
+#   gpu_accelerated   - Asume GPU CUDA con VRAM suficiente para cargar
+#                       simultáneamente el modelo de generación y un
+#                       modelo de embeddings. Activa el RAG semántico
+#                       y permite modelos más grandes por defecto.
+#
+# Para forzar el modo desde la línea de comandos:
+#   NMAP_ASSISTANT_PROFILE=gpu_accelerated  (variable de entorno)
+profile: cpu_only
+
+# ─── Caché y feedback (optimizaciones de latencia) ───────────
+# La caché exacta evita llamadas al LLM cuando el usuario repite una
+# instrucción que ya generó un comando válido en la sesión.
+cache_enabled: true
+
+# El bucle de feedback permite al usuario marcar comandos como
+# incorrectos o aportar la versión correcta. Las correcciones se
+# inyectan como ejemplos few-shot en futuras generaciones (no requiere
+# reentrenamiento del modelo).
+feedback_enabled: true
 """
 
 
@@ -76,7 +111,15 @@ def load_config(path: Path | None = None) -> SecurityConfig:
     if not config_path.exists():
         _write_default_config(config_path)
         logger.info("Generado fichero de configuración por defecto en %s", config_path)
-        return SecurityConfig()
+        config = SecurityConfig()
+        # Aplicar override por variable de entorno
+        env_profile = os.environ.get("NMAP_ASSISTANT_PROFILE")
+        if env_profile:
+            try:
+                config.profile = DeploymentProfile(env_profile.lower())
+            except ValueError:
+                pass
+        return config
 
     try:
         with config_path.open("r", encoding="utf-8") as f:
@@ -86,7 +129,27 @@ def load_config(path: Path | None = None) -> SecurityConfig:
                        config_path, e)
         return SecurityConfig()
 
-    return _parse_config(data)
+    config = _parse_config(data)
+
+    # Override del perfil por variable de entorno (útil para tests
+    # comparativos sin editar el YAML).
+    env_profile = os.environ.get("NMAP_ASSISTANT_PROFILE")
+    if env_profile:
+        try:
+            override = DeploymentProfile(env_profile.lower())
+            if override != config.profile:
+                logger.info(
+                    "Perfil sobrescrito por variable de entorno: %s → %s",
+                    config.profile.value, override.value,
+                )
+            config.profile = override
+        except ValueError:
+            logger.warning(
+                "NMAP_ASSISTANT_PROFILE='%s' no es un perfil válido. Ignorado.",
+                env_profile,
+            )
+
+    return config
 
 
 def _parse_config(data: dict) -> SecurityConfig:
@@ -95,6 +158,18 @@ def _parse_config(data: dict) -> SecurityConfig:
     Tolera campos ausentes o erróneos; en ese caso aplica el valor por
     defecto y registra un aviso.
     """
+    # Perfil de despliegue: cpu_only por defecto, con fallback seguro
+    # si el valor no es válido.
+    profile_raw = str(data.get("profile", "cpu_only")).lower()
+    try:
+        profile = DeploymentProfile(profile_raw)
+    except ValueError:
+        logger.warning(
+            "Perfil de despliegue desconocido '%s'. Usando 'cpu_only'.",
+            profile_raw,
+        )
+        profile = DeploymentProfile.CPU_ONLY
+
     return SecurityConfig(
         extra_allowed_flags=frozenset(data.get("extra_allowed_flags") or []),
         extra_allowed_networks=tuple(data.get("extra_allowed_networks") or []),
@@ -104,6 +179,9 @@ def _parse_config(data: dict) -> SecurityConfig:
         ),
         rate_limit_seconds=float(data.get("rate_limit_seconds", 5.0)),
         max_regeneration_attempts=int(data.get("max_regeneration_attempts", 3)),
+        profile=profile,
+        cache_enabled=bool(data.get("cache_enabled", True)),
+        feedback_enabled=bool(data.get("feedback_enabled", True)),
     )
 
 

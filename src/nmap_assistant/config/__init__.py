@@ -17,6 +17,7 @@ from nmap_assistant.config.model import (
     DEFAULT_ALLOWED_NSE_CATEGORIES,
     INTRUSIVE_FLAGS,
     PRIVILEGED_FLAGS,
+    DeploymentProfile,
     SecurityConfig,
 )
 
@@ -26,6 +27,7 @@ __all__ = [
     "DEFAULT_ALLOWED_NSE_CATEGORIES",
     "INTRUSIVE_FLAGS",
     "PRIVILEGED_FLAGS",
+    "DeploymentProfile",
     "SecurityConfig",
     "load_config",
 ]

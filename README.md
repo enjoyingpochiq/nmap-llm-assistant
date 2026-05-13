@@ -55,6 +55,9 @@ Una vez en el CLI:
 - `:config allow-flag <flag>` — Permite un flag adicional en la sesión.
 - `:config allow-network <cidr>` — Permite una red adicional en la sesión.
 - `:config set <key> <value>` — Modifica un parámetro escalar.
+- `:feedback bad` — Marca el último comando generado como incorrecto.
+- `:correct <comando>` — Aporta el comando correcto para la última instrucción.
+- `:cache [stats|clear]` — Estadísticas o limpieza de la caché.
 - `:debug-context` — Muestra el contexto que se enviaría al LLM (depuración).
 - `:help` — Muestra la ayuda.
 - `exit` — Finaliza la sesión.
@@ -77,11 +80,13 @@ Reinicia la aplicación tras editar el fichero.
 
 - `OLLAMA_HOST` — URL del servidor Ollama (por defecto `http://localhost:11434`).
 - `NMAP_ASSISTANT_MODEL` — Modelo a utilizar (por defecto `llama3:8b`).
+- `NMAP_ASSISTANT_PROFILE` — Perfil de despliegue: `cpu_only` o `gpu_accelerated`. Sobrescribe el valor del YAML.
 - `NMAP_ASSISTANT_TIMEOUT` — Timeout de Nmap en segundos (defecto 600).
 - `NMAP_ASSISTANT_LLM_TIMEOUT` — Timeout para generación (defecto 180).
 - `NMAP_ASSISTANT_LLM_INTERP_TIMEOUT` — Timeout para interpretación (defecto 600).
 - `NMAP_ASSISTANT_AUDIT_LOG` — Ruta del log JSONL (defecto `/app/logs/audit.jsonl`).
 - `NMAP_ASSISTANT_EXPORT_DIR` — Directorio de exportaciones (defecto `/app/exports/`).
+- `NMAP_ASSISTANT_STATE_DIR` — Directorio para caché y feedback persistentes (defecto `/app/state/`).
 
 ## Arquitectura
 
@@ -104,6 +109,7 @@ Reinicia la aplicación tras editar el fichero.
 - [x] **Iteración 5:** Historial y contexto conversacional (RF-07, RF-10, RS-04, RNF-09).
 - [x] **Iteración 6:** Aviso legal (CU-05), dry-run (CU-03), exportación (CU-04), configuración via CLI (CU-06).
 - [x] **Iteración 7:** Interrupción segura (RF-11), redacción reforzada, tests end-to-end.
+- [x] **Iteración 8 (Fase 1):** Perfiles de despliegue, caché exacta, feedback loop con few-shot dinámico.
 
 ## Desarrollo
 
