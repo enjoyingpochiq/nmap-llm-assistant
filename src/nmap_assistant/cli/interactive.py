@@ -150,6 +150,8 @@ class InteractiveCLI:
             self._handle_correct(rest)
         elif cmd in {":cache"}:
             self._handle_cache(rest)
+        elif cmd in {":rag"}:
+            self._handle_rag(rest)
         elif cmd in {":help", ":?"}:
             self._print_help()
         else:
@@ -568,6 +570,49 @@ class InteractiveCLI:
                 f"Disponibles: stats (por defecto), clear"
             )
 
+    # ─── RAG semántico ───────────────────────────────────────
+    def _handle_rag(self, args: str) -> None:
+        """Procesa :rag [stats|reindex|clear]."""
+        sub = args.strip().lower()
+        index = self._orchestrator.semantic_index
+        if index is None:
+            self._console.print(
+                "[yellow]El RAG semántico no está activo.[/yellow]\n"
+                "[dim]Sólo se habilita en perfil [bold]gpu_accelerated[/bold] "
+                "con [bold]rag_enabled: true[/bold].[/dim]"
+            )
+            return
+
+        if sub in {"", "stats"}:
+            stats = index.stats()
+            body = (
+                f"[bold]RAG semántico:[/bold]\n"
+                f"  Backend:        {stats['backend']}\n"
+                f"  Entradas:       {stats['entries']}\n"
+                f"  Top-K:          {stats['top_k']}\n"
+                f"  Umbral mínimo:  {stats['min_similarity']}"
+            )
+            self._console.print(
+                Panel(body, title="[bold]RAG[/bold]", border_style="cyan")
+            )
+        elif sub == "reindex":
+            self._console.print(
+                "[dim]Reindexando feedback en el RAG (puede tardar "
+                "varios segundos)...[/dim]"
+            )
+            n = self._orchestrator.reindex_feedback()
+            self._console.print(
+                f"[bold green]✓[/bold green] {n} correcciones reindexadas."
+            )
+        elif sub == "clear":
+            index.clear()
+            self._console.print("[dim]Índice semántico vaciado.[/dim]")
+        else:
+            self._console.print(
+                f"[yellow]Subcomando desconocido:[/yellow] {sub}\n"
+                f"Disponibles: stats (por defecto), reindex, clear"
+            )
+
     def _show_debug_context(self) -> None:
         """Muestra el bloque de contexto que se enviaría al LLM en el siguiente turno.
 
@@ -641,6 +686,7 @@ class InteractiveCLI:
                 "  [cyan]:feedback bad[/cyan]       ([cyan]:fb[/cyan]) – Marca el último comando como incorrecto.\n"
                 "  [cyan]:correct <comando>[/cyan]   – Aporta el comando correcto para la última instrucción.\n"
                 "  [cyan]:cache [stats|clear][/cyan] – Estadísticas o limpieza de la caché.\n"
+                "  [cyan]:rag [stats|reindex|clear][/cyan] – Estado del RAG semántico (sólo perfil GPU).\n"
                 "  [cyan]:debug-context[/cyan]      ([cyan]:dc[/cyan]) – Muestra el contexto que se envía al LLM.\n"
                 "  [cyan]:help[/cyan]               ([cyan]:?[/cyan])  – Muestra esta ayuda.\n"
                 "  [cyan]exit[/cyan]                – Finaliza la sesión.\n\n"

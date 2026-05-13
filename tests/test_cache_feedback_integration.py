@@ -234,3 +234,111 @@ class TestFeedbackIntegration:
         assert orch.feedback_store is None
         assert orch.record_correction("x", "y") is False
         assert orch.record_bad_feedback() is False
+
+
+# ─── RAG semántico en perfil GPU ─────────────────────────────
+class TestRAGIntegration:
+    """En perfil GPU el orquestador sustituye el few-shot por recencia
+    por uno seleccionado por similitud semántica desde el RAG."""
+
+    def test_semantic_index_active_only_in_gpu_profile(self, base_setup) -> None:
+        from nmap_assistant.config import DeploymentProfile
+        from nmap_assistant.rag import SemanticIndex
+
+        _, validator, llm, executor = base_setup
+        cpu_config = SecurityConfig(
+            profile=DeploymentProfile.CPU_ONLY,
+            rate_limit_seconds=0.0,
+        )
+        # Aunque pasemos un índice semántico, en CPU se ignora.
+        idx = SemanticIndex(embedding_provider=_FakeProvider())
+        orch = Orchestrator(
+            llm_client=llm,
+            validator=validator,
+            executor=executor,
+            config=cpu_config,
+            semantic_index=idx,
+        )
+        assert orch.semantic_index is None
+
+    def test_gpu_profile_uses_rag_in_context(self, base_setup) -> None:
+        from nmap_assistant.config import DeploymentProfile
+        from nmap_assistant.rag import SemanticIndex
+
+        _, validator, llm, executor = base_setup
+        gpu_config = SecurityConfig(
+            profile=DeploymentProfile.GPU_ACCELERATED,
+            rate_limit_seconds=0.0,
+            rag_enabled=True,
+        )
+        idx = SemanticIndex(
+            embedding_provider=_FakeProvider(),
+            min_similarity=0.0,
+        )
+        feedback = FeedbackStore()
+        # Pre-cargamos algo en el índice
+        feedback.add_correction("escanea localhost", "nmap -sT 127.0.0.1")
+        from nmap_assistant.feedback import CorrectionExample
+        from datetime import datetime, timezone
+        idx.index(CorrectionExample(
+            instruction="escanea localhost",
+            command="nmap -sT 127.0.0.1",
+            timestamp=datetime.now(timezone.utc),
+        ))
+
+        orch = Orchestrator(
+            llm_client=llm,
+            validator=validator,
+            executor=executor,
+            config=gpu_config,
+            feedback_store=feedback,
+            semantic_index=idx,
+        )
+
+        orch.generate("escanea localhost otra vez")
+
+        context_arg = llm.generate_command.call_args.kwargs["context"]
+        # El bloque que se inyecta es el semántico (con similitud) y NO
+        # el de recencia.
+        assert "<user_corrections>" in context_arg
+        assert 'similarity=' in context_arg
+        assert "nmap -sT 127.0.0.1" in context_arg
+
+    def test_reindex_feedback(self, base_setup) -> None:
+        from nmap_assistant.config import DeploymentProfile
+        from nmap_assistant.rag import SemanticIndex
+
+        _, validator, llm, executor = base_setup
+        gpu_config = SecurityConfig(
+            profile=DeploymentProfile.GPU_ACCELERATED,
+            rate_limit_seconds=0.0,
+        )
+        feedback = FeedbackStore()
+        feedback.add_correction("a", "cmd a")
+        feedback.add_correction("b", "cmd b")
+        feedback.add_correction("c", "cmd c")
+        idx = SemanticIndex(embedding_provider=_FakeProvider())
+
+        orch = Orchestrator(
+            llm_client=llm,
+            validator=validator,
+            executor=executor,
+            config=gpu_config,
+            feedback_store=feedback,
+            semantic_index=idx,
+        )
+        assert len(idx) == 0
+        n = orch.reindex_feedback()
+        assert n == 3
+        assert len(idx) == 3
+
+
+# Proveedor de embeddings sintético compartido con los tests de RAG.
+class _FakeProvider:
+    def embed(self, text: str) -> list[float]:
+        t = text.lower()
+        return [
+            1.0 if "localhost" in t else 0.0,
+            1.0 if "version" in t else 0.0,
+            float(len(t) % 10) / 10.0,  # ruido determinista
+        ]

@@ -184,6 +184,54 @@ class SecurityConfig:
     cache_enabled: bool = True
     feedback_enabled: bool = True
 
+    # ── Selección de modelo por perfil ──
+    # El sistema usa model_cpu o model_gpu en función del perfil activo
+    # (resuelto por la propiedad ``active_model``). Esto refleja la
+    # decisión de diseño de "el sistema se adapta al hardware
+    # disponible" sin obligar al operador a cambiar la configuración
+    # cada vez que conmuta de perfil.
+    model_cpu: str = "llama3.2:3b"
+    model_gpu: str = "llama3.1:8b-instruct-q5_K_M"
+
+    # Modelo de embeddings para el RAG semántico (sólo activo en
+    # perfil GPU). Se descarga aparte con `ollama pull`.
+    embedding_model: str = "nomic-embed-text"
+
+    # Activa el RAG semántico (recuperación por similitud sobre el
+    # feedback). Sólo tiene efecto si el perfil es gpu_accelerated.
+    rag_enabled: bool = True
+
+    # ── Timeouts por perfil ──
+    # En CPU las inferencias son largas (decenas de segundos a varios
+    # minutos); en GPU bajan a unos pocos segundos. Definimos valores
+    # razonables por perfil y la propiedad ``timeouts`` resuelve el
+    # par efectivo según el perfil activo.
+    cpu_timeouts: tuple[float, float] = (180.0, 600.0)  # generación, interpretación
+    gpu_timeouts: tuple[float, float] = (45.0, 90.0)
+
+    @property
+    def active_model(self) -> str:
+        """Modelo de generación efectivo según el perfil activo."""
+        if self.profile == DeploymentProfile.GPU_ACCELERATED:
+            return self.model_gpu
+        return self.model_cpu
+
+    @property
+    def active_timeouts(self) -> tuple[float, float]:
+        """(generation_timeout, interpretation_timeout) según perfil."""
+        if self.profile == DeploymentProfile.GPU_ACCELERATED:
+            return self.gpu_timeouts
+        return self.cpu_timeouts
+
+    @property
+    def rag_active(self) -> bool:
+        """True si el RAG semántico debe estar operativo."""
+        return (
+            self.profile == DeploymentProfile.GPU_ACCELERATED
+            and self.rag_enabled
+            and self.feedback_enabled
+        )
+
     @property
     def allowed_flags(self) -> frozenset[str]:
         """Conjunto efectivo de flags permitidos."""

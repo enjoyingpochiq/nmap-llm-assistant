@@ -42,6 +42,7 @@ from nmap_assistant.llm import (
     OllamaClient,
     OllamaGenerationError,
 )
+from nmap_assistant.rag import SemanticIndex, build_semantic_fewshot_block
 from nmap_assistant.validator import (
     CommandValidator,
     RejectionReason,
@@ -137,6 +138,7 @@ class Orchestrator:
         context_builder: ContextBuilder | None = None,
         command_cache: CommandCache | None = None,
         feedback_store: FeedbackStore | None = None,
+        semantic_index: SemanticIndex | None = None,
     ) -> None:
         self._llm = llm_client
         self._validator = validator
@@ -164,6 +166,12 @@ class Orchestrator:
             )
         else:
             self._feedback_store = None
+
+        # Índice semántico para RAG. Sólo tiene efecto si el perfil es
+        # GPU y el RAG está habilitado en la configuración. Se inyecta
+        # desde fuera porque su construcción requiere un cliente de
+        # embeddings, que sólo se justifica en GPU.
+        self._semantic_index = semantic_index if config.rag_active else None
 
         # Última instrucción procesada por la CLI (para el feedback
         # implícito vía :feedback bad cuando no se aporta el comando
@@ -197,6 +205,34 @@ class Orchestrator:
         """Almacén de feedback, o None si está deshabilitado."""
         return self._feedback_store
 
+    @property
+    def semantic_index(self) -> SemanticIndex | None:
+        """Índice semántico (RAG), o None si está deshabilitado.
+
+        Sólo está activo en perfil ``gpu_accelerated`` con RAG
+        habilitado en la configuración.
+        """
+        return self._semantic_index
+
+    def reindex_feedback(self) -> int:
+        """Reindexa todas las correcciones del feedback en el índice
+        semántico. Útil cuando se activa el RAG en una sesión que ya
+        acumulaba correcciones, o al cambiar el modelo de embeddings.
+
+        Returns:
+            Número de correcciones indexadas con éxito. 0 si el RAG no
+            está activo.
+        """
+        if self._semantic_index is None or self._feedback_store is None:
+            return 0
+        # Indexamos todas las correcciones disponibles (sin tope), no
+        # sólo las recientes: en RAG nos interesa máxima cobertura.
+        examples = self._feedback_store.latest_examples(
+            limit=10**9  # efectivamente "todas"
+        )
+        self._semantic_index.clear()
+        return self._semantic_index.index_batch(examples)
+
     def record_correction(self, instruction: str, command: str) -> bool:
         """Registra una corrección del usuario para una instrucción.
 
@@ -211,6 +247,12 @@ class Orchestrator:
         # el comando correcto en lugar del incorrecto.
         if self._command_cache is not None:
             self._command_cache.store(instruction, command)
+        # Si el índice semántico está activo, indexamos también el
+        # nuevo ejemplo para que esté disponible en consultas futuras.
+        if self._semantic_index is not None:
+            examples = self._feedback_store.latest_examples(limit=1)
+            if examples:
+                self._semantic_index.index(examples[0])
         return True
 
     def record_bad_feedback(self) -> bool:
@@ -296,7 +338,7 @@ class Orchestrator:
                 self._command_cache.invalidate(instruction)
 
         # ── (2) Construcción del contexto (historial + feedback) ──
-        context = self._build_augmented_context()
+        context = self._build_augmented_context(instruction)
 
         # ── Primer intento de generación ──
         try:
@@ -358,23 +400,37 @@ class Orchestrator:
 
         return outcome
 
-    def _build_augmented_context(self) -> str:
-        """Construye el contexto del LLM combinando historial y feedback.
+    def _build_augmented_context(self, instruction: str = "") -> str:
+        """Construye el contexto del LLM combinando feedback e historial.
 
-        El bloque de feedback (ejemplos few-shot) se antepone al de
-        conversación, ya que las correcciones del usuario tienen mayor
-        peso que turnos anteriores: marcan preferencias persistentes,
-        no datos puntuales.
+        Estrategia:
+        - Si el índice semántico (RAG) está activo y la instrucción se
+          proporciona, los ejemplos few-shot se eligen por similitud
+          semántica respecto a la instrucción actual.
+        - Si no, se cae al modo Fase 1 (los N más recientes).
+        - El bloque de feedback se antepone al de conversación, ya que
+          las correcciones marcan preferencias persistentes y deberían
+          pesar más que turnos puntuales anteriores.
         """
         parts: list[str] = []
-        if self._feedback_store is not None:
+
+        # Bloque de ejemplos few-shot
+        if self._semantic_index is not None and instruction:
+            hits = self._semantic_index.query(instruction)
+            block = build_semantic_fewshot_block(hits)
+            if block:
+                parts.append(block)
+        elif self._feedback_store is not None:
             examples = self._feedback_store.latest_examples()
             block = build_fewshot_block(examples)
             if block:
                 parts.append(block)
+
+        # Bloque de historial conversacional
         conv_block = self._context_builder.build(self._history)
         if conv_block:
             parts.append(conv_block)
+
         return "\n\n".join(parts)
 
     def _store_in_cache(self, instruction: str, command: str) -> None:

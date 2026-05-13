@@ -83,3 +83,88 @@ class TestCacheFeedbackFlags:
         config = load_config(path)
         assert config.cache_enabled is False
         assert config.feedback_enabled is False
+
+
+# ─── Modelos y timeouts por perfil ───────────────────────────
+class TestActiveModelByProfile:
+    def test_cpu_profile_uses_model_cpu(self) -> None:
+        config = SecurityConfig(
+            profile=DeploymentProfile.CPU_ONLY,
+            model_cpu="llama3.2:3b",
+            model_gpu="llama3.1:8b",
+        )
+        assert config.active_model == "llama3.2:3b"
+
+    def test_gpu_profile_uses_model_gpu(self) -> None:
+        config = SecurityConfig(
+            profile=DeploymentProfile.GPU_ACCELERATED,
+            model_cpu="llama3.2:3b",
+            model_gpu="llama3.1:8b",
+        )
+        assert config.active_model == "llama3.1:8b"
+
+    def test_timeouts_per_profile(self) -> None:
+        cpu = SecurityConfig(
+            profile=DeploymentProfile.CPU_ONLY,
+            cpu_timeouts=(120.0, 500.0),
+            gpu_timeouts=(20.0, 60.0),
+        )
+        gpu = SecurityConfig(
+            profile=DeploymentProfile.GPU_ACCELERATED,
+            cpu_timeouts=(120.0, 500.0),
+            gpu_timeouts=(20.0, 60.0),
+        )
+        assert cpu.active_timeouts == (120.0, 500.0)
+        assert gpu.active_timeouts == (20.0, 60.0)
+
+    def test_rag_active_requires_gpu(self) -> None:
+        config = SecurityConfig(
+            profile=DeploymentProfile.CPU_ONLY,
+            rag_enabled=True,
+        )
+        assert config.rag_active is False
+
+    def test_rag_active_requires_feedback_too(self) -> None:
+        config = SecurityConfig(
+            profile=DeploymentProfile.GPU_ACCELERATED,
+            rag_enabled=True,
+            feedback_enabled=False,
+        )
+        # Sin feedback no hay nada que indexar; RAG inactivo aunque
+        # el flag rag_enabled esté a true.
+        assert config.rag_active is False
+
+    def test_rag_active_in_gpu_with_feedback(self) -> None:
+        config = SecurityConfig(
+            profile=DeploymentProfile.GPU_ACCELERATED,
+            rag_enabled=True,
+            feedback_enabled=True,
+        )
+        assert config.rag_active is True
+
+
+class TestYamlTimeoutsParsing:
+    def test_timeouts_as_list(self, tmp_path: Path) -> None:
+        path = tmp_path / "security.yaml"
+        path.write_text(
+            "cpu_timeouts: [100, 200]\ngpu_timeouts: [10, 20]\n",
+            encoding="utf-8",
+        )
+        config = load_config(path)
+        assert config.cpu_timeouts == (100.0, 200.0)
+        assert config.gpu_timeouts == (10.0, 20.0)
+
+    def test_timeouts_as_dict(self, tmp_path: Path) -> None:
+        path = tmp_path / "security.yaml"
+        path.write_text(
+            "cpu_timeouts:\n  generation: 90\n  interpretation: 300\n",
+            encoding="utf-8",
+        )
+        config = load_config(path)
+        assert config.cpu_timeouts == (90.0, 300.0)
+
+    def test_invalid_timeouts_use_default(self, tmp_path: Path) -> None:
+        path = tmp_path / "security.yaml"
+        path.write_text("cpu_timeouts: cualquiercosa\n", encoding="utf-8")
+        config = load_config(path)
+        assert config.cpu_timeouts == (180.0, 600.0)

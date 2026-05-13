@@ -27,6 +27,8 @@ from nmap_assistant.llm.prompts import (
     SYSTEM_PROMPT_EXPLAIN,
     SYSTEM_PROMPT_GENERATE,
     SYSTEM_PROMPT_INTERPRET,
+    SYSTEM_PROMPT_INTERPRET_FAST,
+    SYSTEM_PROMPT_INTERPRET_RICH,
     build_explain_prompt,
     build_generation_prompt,
     build_interpretation_prompt,
@@ -71,6 +73,7 @@ class OllamaClient:
         request_timeout: float = 180.0,
         interpretation_timeout: float = 600.0,
         keep_alive: str = "10m",
+        rich_interpretation: bool = False,
     ) -> None:
         self.host = host.rstrip("/")
         self.model = model
@@ -78,6 +81,10 @@ class OllamaClient:
         self.request_timeout = request_timeout
         self.interpretation_timeout = interpretation_timeout
         self.keep_alive = keep_alive
+        # En perfil GPU activamos la interpretación enriquecida (incluye
+        # ``why_matters`` en los hallazgos y permite resúmenes algo más
+        # largos). En CPU lo dejamos en False por velocidad.
+        self.rich_interpretation = rich_interpretation
 
     # ─── Utilidades internas ─────────────────────────────────
     def _post(self, path: str, payload: dict, timeout: float) -> dict:
@@ -232,19 +239,26 @@ class OllamaClient:
             command,
             sanitize_nmap_output_for_llm(nmap_output),
         )
+        # Selecciona el system prompt según el perfil: rico (con
+        # why_matters) en GPU, rápido en CPU.
+        system_prompt = (
+            SYSTEM_PROMPT_INTERPRET_RICH
+            if self.rich_interpretation
+            else SYSTEM_PROMPT_INTERPRET_FAST
+        )
         # Para la interpretación necesitamos respuesta multi-línea (JSON
         # con varias claves), por lo que NO usamos stop=["\n"]. Subimos
         # también num_predict porque el JSON es más largo que un comando.
         payload = {
             "model": self.model,
-            "system": SYSTEM_PROMPT_INTERPRET,
+            "system": system_prompt,
             "prompt": prompt,
             "stream": False,
             "keep_alive": self.keep_alive,
             "format": "json",  # Ollama: fuerza salida JSON cuando el modelo lo soporta.
             "options": {
                 "temperature": self.temperature,
-                "num_predict": 1024,
+                "num_predict": 1500 if self.rich_interpretation else 1024,
             },
         }
         data = self._post("/api/generate", payload, timeout=self.interpretation_timeout)

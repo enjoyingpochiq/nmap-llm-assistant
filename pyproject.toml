@@ -34,6 +34,14 @@ dev = [
     "ruff>=0.3.0",
     "mypy>=1.8.0",
 ]
+# Para activar el RAG semántico en perfil gpu_accelerated:
+#     pip install nmap-assistant[rag]
+# El sistema se cae silenciosamente a un índice en memoria si chromadb
+# no está disponible, así que esta dependencia es estrictamente
+# opcional.
+rag = [
+    "chromadb>=0.4.22",
+]
 
 [project.scripts]
 nmap-assistant = "nmap_assistant.main:main"

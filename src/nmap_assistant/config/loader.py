@@ -87,6 +87,36 @@ cache_enabled: true
 # inyectan como ejemplos few-shot en futuras generaciones (no requiere
 # reentrenamiento del modelo).
 feedback_enabled: true
+
+# ─── Modelos por perfil ──────────────────────────────────────
+# El sistema elige qué modelo cargar en función del perfil activo
+# (cpu_only o gpu_accelerated). Esto permite definir las preferencias
+# de modelo de cada despliegue una sola vez y dejar que el sistema las
+# aplique automáticamente al cambiar de perfil.
+#
+# Recomendaciones:
+#   cpu_only:        llama3.2:3b      (3B Q4, ágil en CPU)
+#   gpu_accelerated: llama3.1:8b-instruct-q5_K_M  (8B Q5, calidad alta)
+#
+# Alternativas para GPU con suficiente VRAM (>=12 GB):
+#   qwen2.5:14b-instruct-q4_K_M    (14B, mejor en JSON estructurado)
+#   mistral-nemo:12b-instruct-q4_K_M
+model_cpu: llama3.2:3b
+model_gpu: llama3.1:8b-instruct-q5_K_M
+
+# Modelo de embeddings utilizado por el RAG semántico. Sólo se carga en
+# perfil gpu_accelerated. Debe descargarse aparte con `ollama pull`.
+embedding_model: nomic-embed-text
+
+# Activa el RAG semántico (recuperación por similitud sobre el feedback
+# del usuario). Sólo tiene efecto en perfil gpu_accelerated.
+rag_enabled: true
+
+# ─── Timeouts del LLM por perfil ─────────────────────────────
+# Tupla [generación, interpretación] en segundos. En CPU las inferencias
+# son largas; en GPU bajan a unos pocos segundos.
+cpu_timeouts: [180, 600]
+gpu_timeouts: [45, 90]
 """
 
 
@@ -182,7 +212,38 @@ def _parse_config(data: dict) -> SecurityConfig:
         profile=profile,
         cache_enabled=bool(data.get("cache_enabled", True)),
         feedback_enabled=bool(data.get("feedback_enabled", True)),
+        model_cpu=str(data.get("model_cpu", "llama3.2:3b")),
+        model_gpu=str(data.get("model_gpu", "llama3.1:8b-instruct-q5_K_M")),
+        embedding_model=str(data.get("embedding_model", "nomic-embed-text")),
+        rag_enabled=bool(data.get("rag_enabled", True)),
+        cpu_timeouts=_parse_timeouts(data.get("cpu_timeouts"), (180.0, 600.0)),
+        gpu_timeouts=_parse_timeouts(data.get("gpu_timeouts"), (45.0, 90.0)),
     )
+
+
+def _parse_timeouts(value, default: tuple[float, float]) -> tuple[float, float]:
+    """Parsea un par [generación, interpretación] desde YAML.
+
+    Acepta listas de 2 elementos o dict con claves 'generation' /
+    'interpretation'. Si el formato no se reconoce, devuelve el valor
+    por defecto.
+    """
+    if value is None:
+        return default
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        try:
+            return (float(value[0]), float(value[1]))
+        except (TypeError, ValueError):
+            return default
+    if isinstance(value, dict):
+        try:
+            return (
+                float(value.get("generation", default[0])),
+                float(value.get("interpretation", default[1])),
+            )
+        except (TypeError, ValueError):
+            return default
+    return default
 
 
 def _write_default_config(path: Path) -> None:

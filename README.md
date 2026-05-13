@@ -99,6 +99,41 @@ Reinicia la aplicación tras editar el fichero.
 - `history/` — Historial de sesión + log JSONL con redacción de credenciales.
 - `export/` — Exportación de entradas a TXT y PDF.
 - `config/` — Carga de configuración YAML con autogeneración por defecto.
+- `cache/` — Caché exacta de generaciones (Iteración 8).
+- `feedback/` — Bucle de retroalimentación con few-shot dinámico (Iteración 8).
+- `rag/` — Recuperación semántica para few-shot (Fase 2, sólo perfil GPU).
+
+## Perfiles de despliegue
+
+El sistema soporta dos perfiles definidos en `security.yaml`:
+
+- **`cpu_only`** (por defecto) — inferencia 100% en CPU, sin RAG semántico.
+  Diseñado para hardware doméstico moderno. Modelo recomendado:
+  `llama3.2:3b` con cuantización Q4.
+
+- **`gpu_accelerated`** — asume GPU CUDA con VRAM suficiente para cargar
+  simultáneamente el modelo de generación (recomendado `llama3.1:8b-instruct-q5_K_M`)
+  y un modelo de embeddings (`nomic-embed-text`). Activa el RAG semántico
+  sobre el feedback del usuario y reincorpora explicaciones enriquecidas
+  en las interpretaciones.
+
+El perfil se puede forzar también con la variable de entorno
+`NMAP_ASSISTANT_PROFILE`, lo que facilita los benchmarks comparativos
+sin tocar la configuración.
+
+## Banco de pruebas
+
+El script `scripts/benchmark.py` ejecuta una suite fija de instrucciones
+representativas y mide la latencia de generación e interpretación. Genera
+un informe JSON con métricas agregadas que constituye la evidencia
+experimental del Capítulo 6 de la memoria:
+
+```bash
+NMAP_ASSISTANT_PROFILE=cpu_only python scripts/benchmark.py \
+    --output results/bench_cpu.json
+NMAP_ASSISTANT_PROFILE=gpu_accelerated python scripts/benchmark.py \
+    --output results/bench_gpu.json
+```
 
 ## Estado del desarrollo
 
@@ -110,6 +145,7 @@ Reinicia la aplicación tras editar el fichero.
 - [x] **Iteración 6:** Aviso legal (CU-05), dry-run (CU-03), exportación (CU-04), configuración via CLI (CU-06).
 - [x] **Iteración 7:** Interrupción segura (RF-11), redacción reforzada, tests end-to-end.
 - [x] **Iteración 8 (Fase 1):** Perfiles de despliegue, caché exacta, feedback loop con few-shot dinámico.
+- [x] **Iteración 8 (Fase 2):** RAG semántico, modelos por perfil, interpretación enriquecida, benchmark experimental.
 
 ## Desarrollo
 
