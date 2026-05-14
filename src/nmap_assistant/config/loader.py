@@ -96,13 +96,16 @@ feedback_enabled: true
 #
 # Recomendaciones:
 #   cpu_only:        llama3.2:3b      (3B Q4, ágil en CPU)
-#   gpu_accelerated: llama3.1:8b-instruct-q5_K_M  (8B Q5, calidad alta)
+#   gpu_accelerated: qwen2.5:14b-instruct-q8_0   (14B Q8, alta calidad y
+#                                                 muy bueno con JSON
+#                                                 estructurado; ~16 GB VRAM)
 #
-# Alternativas para GPU con suficiente VRAM (>=12 GB):
-#   qwen2.5:14b-instruct-q4_K_M    (14B, mejor en JSON estructurado)
+# Alternativas para GPU:
+#   llama3.1:8b-instruct-q5_K_M    (8B Q5, más ligero, ~6 GB VRAM)
+#   qwen2.5:14b-instruct-q4_K_M    (14B Q4, ~9 GB VRAM si la 4090 está saturada)
 #   mistral-nemo:12b-instruct-q4_K_M
 model_cpu: llama3.2:3b
-model_gpu: llama3.1:8b-instruct-q5_K_M
+model_gpu: qwen2.5:14b-instruct-q8_0
 
 # Modelo de embeddings utilizado por el RAG semántico. Sólo se carga en
 # perfil gpu_accelerated. Debe descargarse aparte con `ollama pull`.
@@ -213,7 +216,7 @@ def _parse_config(data: dict) -> SecurityConfig:
         cache_enabled=bool(data.get("cache_enabled", True)),
         feedback_enabled=bool(data.get("feedback_enabled", True)),
         model_cpu=str(data.get("model_cpu", "llama3.2:3b")),
-        model_gpu=str(data.get("model_gpu", "llama3.1:8b-instruct-q5_K_M")),
+        model_gpu=str(data.get("model_gpu", "qwen2.5:14b-instruct-q8_0")),
         embedding_model=str(data.get("embedding_model", "nomic-embed-text")),
         rag_enabled=bool(data.get("rag_enabled", True)),
         cpu_timeouts=_parse_timeouts(data.get("cpu_timeouts"), (180.0, 600.0)),

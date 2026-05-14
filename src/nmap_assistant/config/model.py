@@ -191,7 +191,7 @@ class SecurityConfig:
     # disponible" sin obligar al operador a cambiar la configuración
     # cada vez que conmuta de perfil.
     model_cpu: str = "llama3.2:3b"
-    model_gpu: str = "llama3.1:8b-instruct-q5_K_M"
+    model_gpu: str = "qwen2.5:14b-instruct-q8_0"
 
     # Modelo de embeddings para el RAG semántico (sólo activo en
     # perfil GPU). Se descarga aparte con `ollama pull`.

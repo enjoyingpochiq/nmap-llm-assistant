@@ -332,6 +332,66 @@ class TestRAGIntegration:
         assert n == 3
         assert len(idx) == 3
 
+    def test_accepted_command_indexed_in_rag_automatically(self, base_setup) -> None:
+        """Cada generación válida debe indexarse en RAG automáticamente
+        (no sólo las correcciones explícitas via :correct).
+        """
+        from nmap_assistant.config import DeploymentProfile
+        from nmap_assistant.rag import SemanticIndex
+
+        _, validator, llm, executor = base_setup
+        gpu_config = SecurityConfig(
+            profile=DeploymentProfile.GPU_ACCELERATED,
+            rate_limit_seconds=0.0,
+        )
+        idx = SemanticIndex(embedding_provider=_FakeProvider())
+        orch = Orchestrator(
+            llm_client=llm,
+            validator=validator,
+            executor=executor,
+            config=gpu_config,
+            feedback_store=FeedbackStore(),
+            semantic_index=idx,
+        )
+        assert len(idx) == 0
+
+        orch.generate("escanea 192.168.1.1")
+
+        # El comando válido se ha auto-indexado
+        assert len(idx) == 1
+
+    def test_rejected_commands_not_indexed(self, base_setup) -> None:
+        """Comandos rechazados por el validador NO deben indexarse en
+        RAG, sólo los aceptados.
+        """
+        from nmap_assistant.config import DeploymentProfile
+        from nmap_assistant.rag import SemanticIndex
+
+        _, validator, llm, executor = base_setup
+        gpu_config = SecurityConfig(
+            profile=DeploymentProfile.GPU_ACCELERATED,
+            rate_limit_seconds=0.0,
+            max_regeneration_attempts=1,
+        )
+        # El LLM insiste en flags prohibidos
+        llm.generate_command.return_value = "nmap -D 8.8.8.8 192.168.1.1"
+        llm.regenerate_command.return_value = "nmap -D 8.8.8.8 192.168.1.1"
+
+        idx = SemanticIndex(embedding_provider=_FakeProvider())
+        orch = Orchestrator(
+            llm_client=llm,
+            validator=validator,
+            executor=executor,
+            config=gpu_config,
+            feedback_store=FeedbackStore(),
+            semantic_index=idx,
+        )
+
+        orch.generate("usa señuelos para escanear")
+
+        # Nada se ha indexado porque ningún intento llegó a validar
+        assert len(idx) == 0
+
 
 # Proveedor de embeddings sintético compartido con los tests de RAG.
 class _FakeProvider:

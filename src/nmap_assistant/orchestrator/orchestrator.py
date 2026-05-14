@@ -358,7 +358,7 @@ class Orchestrator:
         outcome.validation = validation
 
         if validation.is_valid:
-            self._store_in_cache(instruction, raw)
+            self._store_successful_generation(instruction, raw)
             self._last_generated_command = raw
             return outcome
 
@@ -391,7 +391,7 @@ class Orchestrator:
             outcome.validation = validation
 
             if validation.is_valid:
-                self._store_in_cache(instruction, raw)
+                self._store_successful_generation(instruction, raw)
                 self._last_generated_command = raw
                 return outcome
             if validation.reason == RejectionReason.PUBLIC_TARGET:
@@ -433,10 +433,40 @@ class Orchestrator:
 
         return "\n\n".join(parts)
 
-    def _store_in_cache(self, instruction: str, command: str) -> None:
-        """Inserta en caché si está habilitada."""
+    def _store_successful_generation(
+        self, instruction: str, command: str
+    ) -> None:
+        """Registra una generación exitosa.
+
+        - Almacena en la caché exacta para que llamadas idénticas
+          futuras eviten la inferencia del LLM.
+        - Si el RAG está activo, indexa también el par
+          (instrucción, comando) como ejemplo. Esto permite que
+          instrucciones **semánticamente similares** futuras se
+          beneficien del comando aprendido aquí, sin requerir
+          corrección explícita del usuario.
+
+        La indexación en RAG sobre comandos aceptados (no sólo sobre
+        correcciones) hace que el sistema se vaya enriqueciendo solo
+        a medida que el usuario lo usa, lo cual es deseable en una
+        herramienta interactiva donde la mayoría de comandos
+        generados son aceptables sin corrección.
+
+        La indexación es best-effort: si el servidor de embeddings
+        no responde o el índice falla, se registra warning pero no
+        se interrumpe la operación normal.
+        """
         if self._command_cache is not None:
             self._command_cache.store(instruction, command)
+        if self._semantic_index is not None:
+            from nmap_assistant.feedback import CorrectionExample
+            from datetime import datetime, timezone
+            example = CorrectionExample(
+                instruction=instruction.strip(),
+                command=command.strip(),
+                timestamp=datetime.now(timezone.utc),
+            )
+            self._semantic_index.index(example)
 
 
     # ─── Autorización de objetivo público ────────────────────
