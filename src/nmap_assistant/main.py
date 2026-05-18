@@ -129,11 +129,21 @@ def main() -> int:
                 embedding_provider=emb_client,
                 persistence_dir=state_dir / "rag",
             )
+            backend = semantic_index.stats()["backend"]
             console.print(
                 f"[dim]RAG semántico activo "
-                f"({semantic_index.stats()['backend']}, "
-                f"{len(semantic_index)} entradas).[/dim]"
+                f"({backend}, {len(semantic_index)} entradas).[/dim]"
             )
+            if backend == "memory":
+                console.print(
+                    "[yellow]ChromaDB no está instalado.[/yellow] "
+                    "[dim]El RAG funciona en memoria y se reiniciará "
+                    "al cerrar la sesión. Para persistencia entre "
+                    "sesiones, instala el extra opcional:[/dim]\n"
+                    "[cyan]  pip install 'nmap-assistant[rag]'[/cyan]\n"
+                    "[dim]o, si has clonado el repo:[/dim] "
+                    "[cyan]pip install -e '.[rag]'[/cyan]"
+                )
         except Exception as e:  # noqa: BLE001
             console.print(
                 f"[yellow]No se pudo inicializar el RAG semántico:[/yellow] {e}\n"

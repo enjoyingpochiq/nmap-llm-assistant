@@ -16,6 +16,8 @@ import logging
 
 import httpx
 
+from nmap_assistant.telemetry import get_collector
+
 logger = logging.getLogger(__name__)
 
 
@@ -86,9 +88,24 @@ class OllamaEmbeddingsClient:
                 "El servidor no devolvió un embedding válido."
             )
         try:
-            return [float(x) for x in vector]
+            result = [float(x) for x in vector]
         except (TypeError, ValueError) as e:
             raise EmbeddingsError(f"Embedding con elementos no numéricos: {e}") from e
+
+        # Telemetría: contamos la inferencia de embedding. Ollama no
+        # devuelve eval counts para embeddings, así que usamos la
+        # longitud del texto de entrada como proxy aproximado.
+        try:
+            get_collector().record_inference(
+                operation="embed",
+                prompt_tokens=len(text.split()),
+                completion_tokens=0,
+                total_duration_ns=0,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+        return result
 
     def embed_batch(self, texts: list[str]) -> list[list[float]]:
         """Calcula embeddings para una lista de textos.

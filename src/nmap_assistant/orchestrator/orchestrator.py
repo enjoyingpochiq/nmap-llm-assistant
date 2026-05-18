@@ -16,6 +16,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Callable
 
 from nmap_assistant.cache import CacheHit, CommandCache
 from nmap_assistant.config import SecurityConfig
@@ -43,6 +44,7 @@ from nmap_assistant.llm import (
     OllamaGenerationError,
 )
 from nmap_assistant.rag import SemanticIndex, build_semantic_fewshot_block
+from nmap_assistant.telemetry import get_collector
 from nmap_assistant.validator import (
     CommandValidator,
     RejectionReason,
@@ -313,6 +315,7 @@ class Orchestrator:
         # Recordamos la última instrucción para que el feedback "bad"
         # sepa a qué comando invalidar.
         self._last_instruction = instruction
+        get_collector().record_instruction()
 
         # ── (1) Consulta a la caché ──
         if self._command_cache is not None:
@@ -332,6 +335,8 @@ class Orchestrator:
                 if validation.is_valid:
                     outcome.cache_hit = True
                     self._last_generated_command = hit.command
+                    get_collector().record_cache_hit()
+                    get_collector().record_generation_accepted()
                     return outcome
                 # Si la entrada cacheada ya no pasa la validación,
                 # la invalidamos y continuamos con el LLM.
@@ -360,6 +365,7 @@ class Orchestrator:
         if validation.is_valid:
             self._store_successful_generation(instruction, raw)
             self._last_generated_command = raw
+            get_collector().record_generation_accepted()
             return outcome
 
         if validation.reason == RejectionReason.PUBLIC_TARGET:
@@ -393,11 +399,15 @@ class Orchestrator:
             if validation.is_valid:
                 self._store_successful_generation(instruction, raw)
                 self._last_generated_command = raw
+                get_collector().record_generation_accepted()
                 return outcome
             if validation.reason == RejectionReason.PUBLIC_TARGET:
                 outcome.public_target_pending = True
                 return outcome
 
+        # Si llegamos aquí, el ciclo de re-generación se ha agotado
+        # sin obtener un comando válido. Cuenta como rechazo agregado.
+        get_collector().record_generation_rejected()
         return outcome
 
     def _build_augmented_context(self, instruction: str = "") -> str:
@@ -417,6 +427,7 @@ class Orchestrator:
         # Bloque de ejemplos few-shot
         if self._semantic_index is not None and instruction:
             hits = self._semantic_index.query(instruction)
+            get_collector().record_rag_query(useful=bool(hits))
             block = build_semantic_fewshot_block(hits)
             if block:
                 parts.append(block)
@@ -516,6 +527,13 @@ class Orchestrator:
         self._enforce_rate_limit()
         result = self._executor.execute(validation.argv)
         self._last_scan_time = time.monotonic()
+        # Telemetría: registramos si la ejecución completó correctamente.
+        # ``return_code == 0`` es el criterio estándar; consideramos
+        # también que el escaneo es OK si Nmap arrojó alguna salida útil
+        # aunque el return code no sea cero (puede ocurrir con timeouts
+        # o avisos), pero por sencillez y trazabilidad mantenemos el
+        # criterio simple.
+        get_collector().record_nmap_execution(success=(result.return_code == 0))
         return result
 
     # ─── Interpretación ──────────────────────────────────────
@@ -523,6 +541,7 @@ class Orchestrator:
         self,
         instruction: str,
         execution: ExecutionResult,
+        on_token: "Callable[[str], None] | None" = None,
     ) -> tuple[Interpretation | None, str]:
         """Genera una interpretación de la salida del escaneo.
 
@@ -533,6 +552,10 @@ class Orchestrator:
         Args:
             instruction: Instrucción original del usuario, como contexto.
             execution: Resultado de la ejecución de Nmap.
+            on_token: Callback opcional para streaming. Si se pasa, la
+                CLI recibe chunks de texto conforme el modelo los emite,
+                lo que permite mostrar la interpretación progresivamente.
+                Si es None, se usa modo no-streaming.
 
         Returns:
             Tupla (interpretation, error_message). Si la llamada al LLM
@@ -548,6 +571,7 @@ class Orchestrator:
                 user_instruction=instruction,
                 command=execution.command,
                 nmap_output=execution.stdout,
+                on_token=on_token,
             )
         except OllamaGenerationError as e:
             return (None, str(e))

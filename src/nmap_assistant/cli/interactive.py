@@ -152,6 +152,8 @@ class InteractiveCLI:
             self._handle_cache(rest)
         elif cmd in {":rag"}:
             self._handle_rag(rest)
+        elif cmd in {":stats", ":s"}:
+            self._handle_stats()
         elif cmd in {":help", ":?"}:
             self._print_help()
         else:
@@ -651,6 +653,95 @@ class InteractiveCLI:
                 f"Disponibles: stats (por defecto), reindex, clear"
             )
 
+    # ─── Telemetría agregada de sesión ───────────────────────
+    def _handle_stats(self) -> None:
+        """Muestra el resumen acumulado de telemetría de esta sesión.
+
+        El comando es de sólo lectura: no altera ningún estado. Útil
+        para sesiones largas y para tomar capturas para la memoria del
+        TFG (Capítulo 6).
+        """
+        from nmap_assistant.telemetry import get_collector
+
+        s = get_collector().summary()
+
+        # Sección 1: inferencias y coste de tokens.
+        lines = ["[bold]Inferencias y coste de tokens[/bold]"]
+        lines.append(
+            f"  Inferencias totales:     {s['inferences']}"
+        )
+        lines.append(
+            f"  Tokens de prompt:        {s['total_prompt_tokens']:,}"
+        )
+        lines.append(
+            f"  Tokens generados:        {s['total_completion_tokens']:,}"
+        )
+        lines.append(
+            f"  Tokens totales:          {s['total_tokens']:,}"
+        )
+        lines.append(
+            f"  Tiempo total LLM:        {s['total_duration_seconds']:.1f}s"
+        )
+        lines.append(
+            f"  Media tokens/inferencia: {s['avg_tokens_per_inference']:.1f}"
+        )
+
+        # Desglose por operación, sólo si hay datos
+        if s["by_operation"]:
+            lines.append("")
+            lines.append("[bold]Desglose por operación[/bold]")
+            for op, stats in sorted(s["by_operation"].items()):
+                avg_s = stats["duration_ns"] / 1e9 / max(stats["count"], 1)
+                lines.append(
+                    f"  {op:>12}: {stats['count']:>4} llamadas · "
+                    f"{stats['prompt_tokens']:>5} + {stats['completion_tokens']:>5} tok · "
+                    f"{avg_s:>5.1f}s/llamada media"
+                )
+
+        # Sección 3: flujo de generación.
+        lines.append("")
+        lines.append("[bold]Flujo de generación[/bold]")
+        lines.append(
+            f"  Instrucciones enviadas:  {s['instructions_submitted']}"
+        )
+        lines.append(
+            f"  Comandos aceptados:      {s['generations_accepted']} "
+            f"({s['acceptance_rate'] * 100:.0f}%)"
+        )
+        lines.append(
+            f"  Comandos rechazados:     {s['generations_rejected']}"
+        )
+        lines.append(
+            f"  Impactos de caché:       {s['cache_hits']}"
+        )
+
+        if s["rag_total_queries"] > 0:
+            lines.append(
+                f"  Consultas a RAG:         {s['rag_total_queries']} "
+                f"({s['rag_useful_queries']} útiles, "
+                f"{s['rag_hit_rate'] * 100:.0f}%)"
+            )
+
+        # Sección 4: ejecuciones de Nmap.
+        total_exec = s["nmap_executions_ok"] + s["nmap_executions_error"]
+        if total_exec > 0:
+            lines.append("")
+            lines.append("[bold]Ejecuciones de Nmap[/bold]")
+            lines.append(
+                f"  Completadas:             {s['nmap_executions_ok']}"
+            )
+            lines.append(
+                f"  Con error o interrumpidas: {s['nmap_executions_error']}"
+            )
+
+        self._console.print(
+            Panel(
+                "\n".join(lines),
+                title="[bold]Estadísticas de la sesión[/bold]",
+                border_style="cyan",
+            )
+        )
+
     def _show_debug_context(self) -> None:
         """Muestra el bloque de contexto que se enviaría al LLM en el siguiente turno.
 
@@ -725,6 +816,7 @@ class InteractiveCLI:
                 "  [cyan]:correct <comando>[/cyan]   – Aporta el comando correcto para la última instrucción.\n"
                 "  [cyan]:cache [stats|clear][/cyan] – Estadísticas o limpieza de la caché.\n"
                 "  [cyan]:rag [stats|reindex|clear][/cyan] – Estado del RAG semántico (sólo perfil GPU).\n"
+                "  [cyan]:stats[/cyan]              ([cyan]:s[/cyan])  – Telemetría agregada de la sesión.\n"
                 "  [cyan]:debug-context[/cyan]      ([cyan]:dc[/cyan]) – Muestra el contexto que se envía al LLM.\n"
                 "  [cyan]:help[/cyan]               ([cyan]:?[/cyan])  – Muestra esta ayuda.\n"
                 "  [cyan]exit[/cyan]                – Finaliza la sesión.\n\n"
@@ -856,16 +948,35 @@ class InteractiveCLI:
         interp_error = ""
         if execution.stdout.strip():
             self._console.print(
-                "\n[dim]Interpretando los resultados con el LLM...[/dim]"
+                "\n[dim]Interpretando los resultados con el LLM "
+                "(streaming activado; se mostrará el progreso)...[/dim]"
             )
-            with self._console.status(
-                "[cyan]Generando resumen e indicaciones...[/cyan]",
-                spinner="dots",
-            ):
-                interpretation, interp_error = self._orchestrator.interpret(
-                    instruction, execution
-                )
+            # Streaming: usamos un callback que cuenta caracteres
+            # recibidos y va mostrando una línea de progreso
+            # ligera. No mostramos el JSON crudo (resulta ruidoso) —
+            # sólo el indicador de actividad. El JSON completo se
+            # parsea al final y se presenta como antes.
+            token_state = {"chars": 0, "bursts": 0}
+
+            def _on_token(chunk: str) -> None:
+                token_state["chars"] += len(chunk)
+                token_state["bursts"] += 1
+                # Indicador discreto cada ~20 chunks para no saturar
+                # la terminal pero dar feedback visible.
+                if token_state["bursts"] % 20 == 0:
+                    self._console.print(
+                        f"[dim]  · recibidos {token_state['chars']:,} caracteres...[/dim]"
+                    )
+
+            interpretation, interp_error = self._orchestrator.interpret(
+                instruction, execution, on_token=_on_token,
+            )
             if interpretation is not None:
+                # Resumen final del streaming antes de presentar
+                self._console.print(
+                    f"[dim]  · completado: {token_state['chars']:,} caracteres "
+                    f"en {token_state['bursts']} chunks.[/dim]\n"
+                )
                 self._present_interpretation(interpretation)
             elif interp_error:
                 self._console.print(
