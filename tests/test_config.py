@@ -97,3 +97,46 @@ class TestConfigLoading:
 
         # Debe usar todos los valores por defecto
         assert config.rate_limit_seconds == 5.0
+
+
+# ─── Resolución automática de la ruta de configuración ──────
+class TestConfigPathResolution:
+    """La resolución de ruta del YAML debe respetar las prioridades:
+    argumento explícito > env var > cwd > repo root > /app."""
+
+    def test_explicit_path_wins_over_env(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        explicit = tmp_path / "explicit.yaml"
+        explicit.write_text("rate_limit_seconds: 7.0\n")
+        other = tmp_path / "other.yaml"
+        other.write_text("rate_limit_seconds: 99.0\n")
+        monkeypatch.setenv("NMAP_ASSISTANT_CONFIG", str(other))
+
+        config = load_config(explicit)
+        assert config.rate_limit_seconds == 7.0
+
+    def test_env_var_used_when_no_explicit(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        target = tmp_path / "via_env.yaml"
+        target.write_text("rate_limit_seconds: 11.0\n")
+        monkeypatch.setenv("NMAP_ASSISTANT_CONFIG", str(target))
+
+        config = load_config()
+        assert config.rate_limit_seconds == 11.0
+
+    def test_cwd_relative_used_when_no_env(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        # Crea un cwd nuevo con su subdirectorio config/
+        cwd = tmp_path / "fakecwd"
+        config_dir = cwd / "config"
+        config_dir.mkdir(parents=True)
+        (config_dir / "security.yaml").write_text("rate_limit_seconds: 13.0\n")
+
+        monkeypatch.delenv("NMAP_ASSISTANT_CONFIG", raising=False)
+        monkeypatch.chdir(cwd)
+
+        config = load_config()
+        assert config.rate_limit_seconds == 13.0

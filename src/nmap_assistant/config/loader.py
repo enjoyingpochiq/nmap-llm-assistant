@@ -23,6 +23,51 @@ from nmap_assistant.config.model import DeploymentProfile, SecurityConfig
 
 _DEFAULT_CONFIG_PATH = Path("/app/config/security.yaml")
 
+
+def _resolve_config_path(explicit: Path | None) -> Path:
+    """Resuelve la ruta del fichero de configuración con prioridades:
+
+    1. ``explicit`` si se pasa como argumento a ``load_config``.
+    2. Variable de entorno ``NMAP_ASSISTANT_CONFIG``.
+    3. ``./config/security.yaml`` relativo al directorio de trabajo.
+    4. ``<repo_root>/config/security.yaml`` (subiendo desde este fichero
+       hasta encontrar un directorio ``config`` hermano).
+    5. ``/app/config/security.yaml`` (ruta usada dentro del contenedor
+       Docker, donde el directorio del proyecto se monta en /app).
+
+    Esto permite que tanto la ejecución por Docker (donde la ruta
+    "canónica" es ``/app/config/security.yaml``) como la ejecución
+    directa fuera de Docker (donde el operador edita el YAML del
+    repositorio clonado) usen el mismo fichero que el operador
+    espera, sin que el sistema autocree silenciosamente uno nuevo
+    bajo ``/app/``.
+
+    Para escenarios complejos (CI, benchmarks con múltiples configs),
+    la variable de entorno ``NMAP_ASSISTANT_CONFIG`` permite forzar
+    la ruta sin depender del cwd.
+    """
+    if explicit is not None:
+        return explicit
+
+    env_path = os.environ.get("NMAP_ASSISTANT_CONFIG")
+    if env_path:
+        return Path(env_path)
+
+    # cwd-relative
+    cwd_candidate = Path.cwd() / "config" / "security.yaml"
+    if cwd_candidate.exists():
+        return cwd_candidate
+
+    # repo-relative: este fichero vive en
+    # <repo>/src/nmap_assistant/config/loader.py, así que el repo root
+    # está cuatro niveles por encima.
+    here = Path(__file__).resolve()
+    repo_candidate = here.parents[3] / "config" / "security.yaml"
+    if repo_candidate.exists():
+        return repo_candidate
+
+    return _DEFAULT_CONFIG_PATH
+
 _DEFAULT_YAML_TEMPLATE = """\
 # Configuración de seguridad de nmap-llm-assistant.
 # Edita este fichero para personalizar las restricciones del sistema.
@@ -129,17 +174,23 @@ logger = logging.getLogger(__name__)
 def load_config(path: Path | None = None) -> SecurityConfig:
     """Carga la configuración desde un fichero YAML.
 
-    Si el fichero no existe, se genera uno con los valores por defecto en
-    la ruta indicada y se devuelve la configuración por defecto.
+    Si el fichero no existe en la ruta resuelta, se genera uno con los
+    valores por defecto y se devuelve la configuración por defecto.
+
+    La ruta del fichero se resuelve siguiendo las prioridades descritas
+    en ``_resolve_config_path``: argumento explícito, variable de
+    entorno ``NMAP_ASSISTANT_CONFIG``, fichero relativo al cwd, fichero
+    relativo al repositorio, o ruta por defecto del contenedor Docker.
 
     Args:
-        path: Ruta al fichero de configuración. Si es None, se usa la
-            ruta por defecto (/app/config/security.yaml).
+        path: Ruta al fichero de configuración. Si es None, se aplica
+            la resolución automática.
 
     Returns:
         Instancia de SecurityConfig con los valores cargados o por defecto.
     """
-    config_path = path or _DEFAULT_CONFIG_PATH
+    config_path = _resolve_config_path(path)
+    logger.debug("Cargando configuración desde %s", config_path)
 
     if not config_path.exists():
         _write_default_config(config_path)

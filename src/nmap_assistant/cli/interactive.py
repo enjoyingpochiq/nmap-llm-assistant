@@ -328,6 +328,7 @@ class InteractiveCLI:
         - (sin argumentos) → muestra la configuración actual.
         - allow-flag <flag>
         - allow-network <cidr>
+        - allow-nse-category <categoria>
         - set <key> <value>
         """
         tokens = args.split() if args else []
@@ -350,6 +351,17 @@ class InteractiveCLI:
                 )
                 return
             self._cmd_config_allow_network(tokens[1])
+        elif sub in {"allow-nse-category", "allow-nse"}:
+            if len(tokens) < 2:
+                self._console.print(
+                    "[yellow]Uso:[/yellow] "
+                    "[bold]:config allow-nse-category <categoria>[/bold]\n"
+                    "[dim]Categorías habituales: vuln, exploit, intrusive, "
+                    "brute, dos. Ten en cuenta los riesgos antes de habilitar "
+                    "categorías intrusivas o de explotación.[/dim]"
+                )
+                return
+            self._cmd_config_allow_nse_category(tokens[1])
         elif sub == "set":
             if len(tokens) < 3:
                 self._console.print(
@@ -360,7 +372,7 @@ class InteractiveCLI:
         else:
             self._console.print(
                 f"[yellow]Subcomando desconocido:[/yellow] {sub}\n"
-                f"Disponibles: allow-flag, allow-network, set"
+                f"Disponibles: allow-flag, allow-network, allow-nse-category, set"
             )
 
     def _show_config(self) -> None:
@@ -390,16 +402,16 @@ class InteractiveCLI:
         )
 
     def _cmd_config_allow_flag(self, flag: str) -> None:
+        from dataclasses import replace
+
         cfg = self._orchestrator.config
         new_extra = frozenset(cfg.extra_allowed_flags | {flag})
-        new_cfg = SecurityConfig(
-            extra_allowed_flags=new_extra,
-            extra_allowed_networks=cfg.extra_allowed_networks,
-            allow_public_targets=cfg.allow_public_targets,
-            extra_allowed_nse_categories=cfg.extra_allowed_nse_categories,
-            rate_limit_seconds=cfg.rate_limit_seconds,
-            max_regeneration_attempts=cfg.max_regeneration_attempts,
-        )
+        # Usar dataclasses.replace para preservar TODOS los campos
+        # actuales (incluidos profile, model_cpu, model_gpu, timeouts,
+        # rag_enabled, etc.). Reconstruir manualmente con
+        # SecurityConfig(...) habría reseteado silenciosamente los
+        # campos no listados a sus defaults — un bug.
+        new_cfg = replace(cfg, extra_allowed_flags=new_extra)
         self._orchestrator.update_config(new_cfg)
         self._console.print(
             f"[bold green]✓[/bold green] Flag [cyan]{flag}[/cyan] añadido a la sesión."
@@ -408,6 +420,7 @@ class InteractiveCLI:
     def _cmd_config_allow_network(self, cidr: str) -> None:
         # Validación mínima del CIDR.
         import ipaddress
+        from dataclasses import replace
 
         try:
             ipaddress.ip_network(cidr, strict=False)
@@ -417,36 +430,58 @@ class InteractiveCLI:
 
         cfg = self._orchestrator.config
         new_extra = (*cfg.extra_allowed_networks, cidr)
-        new_cfg = SecurityConfig(
-            extra_allowed_flags=cfg.extra_allowed_flags,
-            extra_allowed_networks=new_extra,
-            allow_public_targets=cfg.allow_public_targets,
-            extra_allowed_nse_categories=cfg.extra_allowed_nse_categories,
-            rate_limit_seconds=cfg.rate_limit_seconds,
-            max_regeneration_attempts=cfg.max_regeneration_attempts,
-        )
+        new_cfg = replace(cfg, extra_allowed_networks=new_extra)
         self._orchestrator.update_config(new_cfg)
         self._console.print(
             f"[bold green]✓[/bold green] Red [cyan]{cidr}[/cyan] añadida a la sesión."
         )
 
-    def _cmd_config_set(self, key: str, value: str) -> None:
+    def _cmd_config_allow_nse_category(self, category: str) -> None:
+        """Habilita una categoría NSE adicional en la sesión.
+
+        Las categorías base permitidas (auth, default, discovery, safe,
+        version) están en la lista por defecto. Aquí se añaden las
+        extras como vuln, exploit, intrusive, brute, dos.
+        """
+        from dataclasses import replace
+
+        # Normalización conservadora: la categoría se aplica en
+        # minúsculas porque así las espera el validador NSE.
+        cat = category.strip().lower().lstrip("-")
+        if not cat:
+            self._console.print(
+                "[yellow]Categoría vacía.[/yellow]"
+            )
+            return
+
         cfg = self._orchestrator.config
-        kwargs = {
-            "extra_allowed_flags": cfg.extra_allowed_flags,
-            "extra_allowed_networks": cfg.extra_allowed_networks,
-            "allow_public_targets": cfg.allow_public_targets,
-            "extra_allowed_nse_categories": cfg.extra_allowed_nse_categories,
-            "rate_limit_seconds": cfg.rate_limit_seconds,
-            "max_regeneration_attempts": cfg.max_regeneration_attempts,
-        }
+        new_extra = frozenset(cfg.extra_allowed_nse_categories | {cat})
+        new_cfg = replace(cfg, extra_allowed_nse_categories=new_extra)
+        self._orchestrator.update_config(new_cfg)
+        self._console.print(
+            f"[bold green]✓[/bold green] Categoría NSE [cyan]{cat}[/cyan] "
+            f"añadida a la sesión."
+        )
+        # Aviso explícito si la categoría es de riesgo conocido.
+        risky = {"vuln", "exploit", "intrusive", "brute", "dos"}
+        if cat in risky:
+            self._console.print(
+                f"[yellow]⚠ La categoría '{cat}' puede ejecutar acciones "
+                f"intrusivas o detectables. Úsala sólo sobre sistemas que "
+                f"tengas explícitamente autorizados.[/yellow]"
+            )
+
+    def _cmd_config_set(self, key: str, value: str) -> None:
+        from dataclasses import replace
+
+        cfg = self._orchestrator.config
         try:
             if key == "rate_limit_seconds":
-                kwargs[key] = float(value)
+                new_value: object = float(value)
             elif key == "max_regeneration_attempts":
-                kwargs[key] = int(value)
+                new_value = int(value)
             elif key == "allow_public_targets":
-                kwargs[key] = value.lower() in {"true", "yes", "y", "sí", "si", "1"}
+                new_value = value.lower() in {"true", "yes", "y", "sí", "si", "1"}
             else:
                 self._console.print(
                     f"[yellow]Clave desconocida:[/yellow] {key}\n"
@@ -458,7 +493,10 @@ class InteractiveCLI:
             self._console.print(f"[bold red]✗ Valor inválido:[/bold red] {e}")
             return
 
-        new_cfg = SecurityConfig(**kwargs)
+        # dataclasses.replace preserva los campos no listados (profile,
+        # model_cpu, model_gpu, timeouts, rag_enabled...), evitando
+        # resetearlos silenciosamente.
+        new_cfg = replace(cfg, **{key: new_value})
         self._orchestrator.update_config(new_cfg)
         self._console.print(
             f"[bold green]✓[/bold green] {key} = [cyan]{value}[/cyan] aplicado."
@@ -694,6 +732,7 @@ class InteractiveCLI:
                 "  [cyan]:config[/cyan]                          – Muestra la configuración actual.\n"
                 "  [cyan]:config allow-flag <flag>[/cyan]        – Permite un flag adicional.\n"
                 "  [cyan]:config allow-network <cidr>[/cyan]     – Permite una red adicional.\n"
+                "  [cyan]:config allow-nse-category <cat>[/cyan] – Permite una categoría NSE adicional (vuln, exploit...).\n"
                 "  [cyan]:config set <key> <value>[/cyan]        – Cambia un parámetro escalar.\n\n"
                 "Cualquier otra entrada se interpreta como una instrucción\n"
                 "en lenguaje natural para el asistente.",

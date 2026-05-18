@@ -168,3 +168,62 @@ class TestYamlTimeoutsParsing:
         path.write_text("cpu_timeouts: cualquiercosa\n", encoding="utf-8")
         config = load_config(path)
         assert config.cpu_timeouts == (180.0, 600.0)
+
+
+# ─── Regresión: replace() preserva campos no listados ───────
+class TestConfigReplacePreservesFields:
+    """Cuando la CLI muta la config (allow-flag, allow-network,
+    allow-nse-category, set), usa dataclasses.replace. Esto preserva
+    los campos no listados explícitamente (profile, model_gpu, etc.).
+
+    Antes del fix de Fase 2.2, el código construía SecurityConfig(...)
+    sólo con un subconjunto de campos, lo que reseteaba silenciosamente
+    profile, model_cpu, model_gpu, rag_enabled, etc. a sus defaults.
+    """
+
+    def test_replace_preserves_profile_and_models(self) -> None:
+        from dataclasses import replace
+
+        cfg = SecurityConfig(
+            profile=DeploymentProfile.GPU_ACCELERATED,
+            rag_enabled=True,
+            model_gpu="qwen2.5:14b-instruct-q8_0",
+            cpu_timeouts=(99.0, 88.0),
+            gpu_timeouts=(11.0, 22.0),
+            extra_allowed_flags=frozenset({"-A"}),
+        )
+        # Simulamos lo que hace _cmd_config_allow_flag tras el fix
+        new = replace(
+            cfg,
+            extra_allowed_flags=frozenset(cfg.extra_allowed_flags | {"-D"}),
+        )
+
+        # Campos preservados
+        assert new.profile == DeploymentProfile.GPU_ACCELERATED
+        assert new.rag_enabled is True
+        assert new.model_gpu == "qwen2.5:14b-instruct-q8_0"
+        assert new.cpu_timeouts == (99.0, 88.0)
+        assert new.gpu_timeouts == (11.0, 22.0)
+        # Campo actualizado
+        assert "-A" in new.extra_allowed_flags
+        assert "-D" in new.extra_allowed_flags
+
+    def test_replace_preserves_when_adding_nse_category(self) -> None:
+        from dataclasses import replace
+
+        cfg = SecurityConfig(
+            profile=DeploymentProfile.GPU_ACCELERATED,
+            model_gpu="qwen2.5:14b-instruct-q8_0",
+            extra_allowed_nse_categories=frozenset({"intrusive"}),
+        )
+        new = replace(
+            cfg,
+            extra_allowed_nse_categories=frozenset(
+                cfg.extra_allowed_nse_categories | {"vuln"}
+            ),
+        )
+        assert "intrusive" in new.extra_allowed_nse_categories
+        assert "vuln" in new.extra_allowed_nse_categories
+        # Crítico: profile y model_gpu siguen ahí
+        assert new.profile == DeploymentProfile.GPU_ACCELERATED
+        assert new.model_gpu == "qwen2.5:14b-instruct-q8_0"
