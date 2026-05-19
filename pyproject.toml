@@ -42,6 +42,13 @@ dev = [
 rag = [
     "chromadb>=0.4.22",
 ]
+# Para generar gráficas del benchmark de seguridad RS-05:
+#     pip install nmap-assistant[benchmark]
+# Sin esta dependencia, el script security_report.py sigue
+# generando la tabla LaTeX pero omite la gráfica SVG.
+benchmark = [
+    "matplotlib>=3.7.0",
+]
 
 [project.scripts]
 nmap-assistant = "nmap_assistant.main:main"
