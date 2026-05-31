@@ -154,9 +154,22 @@ class SemanticIndex:
                 "RAG inicializado con ChromaDB en %s (%d entradas previas).",
                 persistence_dir, self._chroma_collection.count(),
             )
-        except (ImportError, Exception) as e:  # noqa: BLE001
+        except ImportError:
+            # Caso esperado: el extra ``[rag]`` no está instalado. Caemos
+            # al índice en memoria sin ruido, ya hay un aviso en main.py.
+            logger.info(
+                "ChromaDB no está instalado; usando índice RAG en memoria."
+            )
+            self._using_chroma = False
+        except Exception as e:  # noqa: BLE001
+            # Cualquier otro fallo (E/S, permisos, esquema incompatible)
+            # también provoca fallback, pero se loguea con stack trace
+            # para diagnóstico: no queremos enmascarar corrupciones del
+            # store persistente como simples "no hay coincidencias".
             logger.warning(
-                "ChromaDB no disponible (%s); usando índice en memoria.", e
+                "ChromaDB no pudo inicializarse en %s (%s); "
+                "usando índice en memoria.",
+                persistence_dir, e, exc_info=True,
             )
             self._using_chroma = False
 
