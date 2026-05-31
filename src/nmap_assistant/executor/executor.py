@@ -129,37 +129,49 @@ class NmapExecutor:
 
         # ── Esperar al proceso, gestionando interrupción y timeout ──
         try:
-            stdout, stderr = proc.communicate(timeout=effective_timeout)
-            return ExecutionResult(
-                command=command_str,
-                argv=argv,
-                return_code=proc.returncode,
-                stdout=stdout or "",
-                stderr=stderr or "",
-            )
-        except subprocess.TimeoutExpired:
-            stdout, stderr = self._terminate_and_collect(proc)
-            return ExecutionResult(
-                command=command_str,
-                argv=argv,
-                return_code=-signal.SIGTERM,
-                stdout=stdout,
-                stderr=stderr,
-                timed_out=True,
-            )
-        except KeyboardInterrupt:
-            # RF-11: el usuario ha pulsado Ctrl+C. Terminamos Nmap
-            # limpiamente para que escupa los resultados parciales y
-            # los devolvemos al orquestador.
-            stdout, stderr = self._terminate_and_collect(proc)
-            return ExecutionResult(
-                command=command_str,
-                argv=argv,
-                return_code=-signal.SIGINT,
-                stdout=stdout,
-                stderr=stderr,
-                was_interrupted=True,
-            )
+            try:
+                stdout, stderr = proc.communicate(timeout=effective_timeout)
+                return ExecutionResult(
+                    command=command_str,
+                    argv=argv,
+                    return_code=proc.returncode,
+                    stdout=stdout or "",
+                    stderr=stderr or "",
+                )
+            except subprocess.TimeoutExpired:
+                stdout, stderr = self._terminate_and_collect(proc)
+                return ExecutionResult(
+                    command=command_str,
+                    argv=argv,
+                    return_code=-signal.SIGTERM,
+                    stdout=stdout,
+                    stderr=stderr,
+                    timed_out=True,
+                )
+            except KeyboardInterrupt:
+                # RF-11: el usuario ha pulsado Ctrl+C. Terminamos Nmap
+                # limpiamente para que escupa los resultados parciales y
+                # los devolvemos al orquestador.
+                stdout, stderr = self._terminate_and_collect(proc)
+                return ExecutionResult(
+                    command=command_str,
+                    argv=argv,
+                    return_code=-signal.SIGINT,
+                    stdout=stdout,
+                    stderr=stderr,
+                    was_interrupted=True,
+                )
+        finally:
+            # Salvaguarda: si una excepción no contemplada (p.ej. OSError
+            # al leer las pipes, MemoryError) escapa de los handlers
+            # anteriores, evitamos que el proceso de Nmap quede huérfano.
+            # En el camino feliz proc.poll() devuelve el código de retorno
+            # y este bloque no hace nada.
+            if proc.poll() is None:
+                try:
+                    self._terminate_and_collect(proc)
+                except Exception:  # noqa: BLE001
+                    pass
 
     # ─── Terminación segura ──────────────────────────────────
     def _terminate_and_collect(
