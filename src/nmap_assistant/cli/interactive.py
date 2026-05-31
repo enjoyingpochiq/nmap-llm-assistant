@@ -1053,6 +1053,12 @@ class InteractiveCLI:
                 "[bold yellow]⚠ Este comando requiere privilegios de "
                 "superusuario.[/bold yellow]"
             )
+        # Comprobar si hay hostnames sin resolver (is_public es None)
+        if any(t.is_public is None for t in validation.targets):
+            details.append(
+                "[bold yellow]⚠ El comando incluye un dominio/hostname sin resolver. "
+                "Asegúrate de tener autorización si apunta a una IP pública.[/bold yellow]"
+            )
 
         self._console.print("\n".join(details))
         self._console.print()
