@@ -1,23 +1,60 @@
 {"instruction": "escanea los puertos abiertos de 10.0.0.5", "command": "nmap -sS 10.0.0.5"}
 {"instruction": "qué puertos tiene abiertos el host 192.168.1.20", "command": "nmap -sS 192.168.1.20"}
+{"instruction": "haz un barrido de puertos de 192.168.1.30", "command": "nmap -sS 192.168.1.30"}
+{"instruction": "comprueba qué puertos están a la escucha en 10.0.0.7", "command": "nmap -sS 10.0.0.7"}
+{"instruction": "lista los puertos accesibles de 192.168.1.40", "command": "nmap -sS 192.168.1.40"}
+{"instruction": "realiza un reconocimiento de puertos de 172.16.0.10", "command": "nmap -sS 172.16.0.10"}
+{"instruction": "comprueba los puertos abiertos de 127.0.0.1", "command": "nmap -sS 127.0.0.1"}
 {"instruction": "haz un escaneo TCP connect de scanme.nmap.org", "command": "nmap -sT scanme.nmap.org"}
+{"instruction": "escanea 10.0.0.9 con conexión TCP completa", "command": "nmap -sT 10.0.0.9"}
 {"instruction": "detecta los servicios y versiones de 192.168.1.10", "command": "nmap -sV 192.168.1.10"}
 {"instruction": "averigua qué software corre en scanme.nmap.org", "command": "nmap -sV scanme.nmap.org"}
+{"instruction": "identifica las versiones de los servicios de 10.0.0.5", "command": "nmap -sV 10.0.0.5"}
+{"instruction": "qué servicios y en qué versión están expuestos en 192.168.1.12", "command": "nmap -sV 192.168.1.12"}
+{"instruction": "enumera los servicios de red de 172.16.5.5", "command": "nmap -sV 172.16.5.5"}
+{"instruction": "escanea localhost en busca de servicios", "command": "nmap -sV localhost"}
 {"instruction": "identifica el sistema operativo de 192.168.1.1", "command": "nmap -O 192.168.1.1"}
+{"instruction": "qué sistema operativo usa 10.0.0.5", "command": "nmap -O 10.0.0.5"}
+{"instruction": "detecta el SO del host 192.168.1.15", "command": "nmap -O 192.168.1.15"}
 {"instruction": "haz un escaneo agresivo y completo de 10.0.0.5", "command": "nmap -A 10.0.0.5"}
+{"instruction": "análisis exhaustivo de 192.168.1.10 con detección de todo", "command": "nmap -A 192.168.1.10"}
+{"instruction": "escaneo completo de versiones, SO y scripts de scanme.nmap.org", "command": "nmap -A scanme.nmap.org"}
 {"instruction": "escaneo rápido de los puertos más comunes de 192.168.1.10", "command": "nmap -F 192.168.1.10"}
+{"instruction": "haz un escaneo veloz de 10.0.0.8", "command": "nmap -F 10.0.0.8"}
 {"instruction": "escanea los 100 puertos más frecuentes de 10.0.0.8", "command": "nmap --top-ports 100 10.0.0.8"}
+{"instruction": "comprueba los 20 puertos más habituales de 192.168.1.10", "command": "nmap --top-ports 20 192.168.1.10"}
+{"instruction": "detecta versiones de los 1000 puertos principales de 10.0.0.8", "command": "nmap -sV --top-ports 1000 10.0.0.8"}
 {"instruction": "comprueba los puertos 22, 80 y 443 en 192.168.1.10", "command": "nmap -p 22,80,443 192.168.1.10"}
+{"instruction": "mira si el puerto 8080 está abierto en 10.0.0.5", "command": "nmap -p 8080 10.0.0.5"}
+{"instruction": "escanea el rango de puertos del 1 al 1000 de 10.0.0.5", "command": "nmap -p 1-1000 10.0.0.5"}
+{"instruction": "comprueba si el puerto 3389 de RDP está abierto en 192.168.1.50", "command": "nmap -p 3389 192.168.1.50"}
+{"instruction": "detecta versiones de los servicios de base de datos en 10.0.0.5", "command": "nmap -p 3306,5432,1521 -sV 10.0.0.5"}
+{"instruction": "busca servidores de correo SMTP en 10.0.0.0/24", "command": "nmap -p 25,465,587 10.0.0.0/24"}
+{"instruction": "comprueba el estado del puerto HTTPS en scanme.nmap.org", "command": "nmap -p 443 scanme.nmap.org"}
 {"instruction": "escanea todos los puertos de 10.0.0.5", "command": "nmap -p- 10.0.0.5"}
+{"instruction": "haz un escaneo de los 65535 puertos de 192.168.1.10", "command": "nmap -p- 192.168.1.10"}
+{"instruction": "escaneo completo de versiones de todos los puertos de 10.0.0.5", "command": "nmap -p- -sV 10.0.0.5"}
 {"instruction": "descubre qué hosts están activos en la red 192.168.1.0/24", "command": "nmap -sn 192.168.1.0/24"}
+{"instruction": "haz un ping sweep de la subred 10.0.0.0/24", "command": "nmap -sn 10.0.0.0/24"}
+{"instruction": "qué máquinas están vivas en mi LAN 192.168.1.0/24", "command": "nmap -sn 192.168.1.0/24"}
+{"instruction": "lista los equipos encendidos en 10.0.0.0/24", "command": "nmap -sn 10.0.0.0/24"}
+{"instruction": "comprueba si el host scanme.nmap.org responde", "command": "nmap -sn scanme.nmap.org"}
+{"instruction": "averigua qué dispositivos hay conectados en 192.168.0.0/24", "command": "nmap -sn 192.168.0.0/24"}
 {"instruction": "escanea 10.0.0.5 sin hacer ping previo", "command": "nmap -Pn 10.0.0.5"}
+{"instruction": "analiza 192.168.1.10 asumiendo que está activo", "command": "nmap -Pn 192.168.1.10"}
 {"instruction": "escaneo lento y discreto de 192.168.1.10", "command": "nmap -sS -T2 192.168.1.10"}
 {"instruction": "escaneo rápido con timing agresivo de 10.0.0.0/24", "command": "nmap -sS -T4 10.0.0.0/24"}
+{"instruction": "escanea 10.0.0.5 lo más rápido posible", "command": "nmap -T5 -sS 10.0.0.5"}
 {"instruction": "ejecuta los scripts por defecto sobre 192.168.1.10", "command": "nmap -sC 192.168.1.10"}
 {"instruction": "lanza los scripts seguros contra scanme.nmap.org", "command": "nmap --script=safe scanme.nmap.org"}
 {"instruction": "ejecuta scripts de descubrimiento sobre 10.0.0.5", "command": "nmap --script=discovery 10.0.0.5"}
+{"instruction": "corre los scripts NSE básicos en 192.168.1.20", "command": "nmap -sC 192.168.1.20"}
+{"instruction": "ejecuta scripts de autenticación sobre 192.168.1.10", "command": "nmap --script=auth 192.168.1.10"}
 {"instruction": "muestra solo los puertos abiertos de 192.168.1.10", "command": "nmap --open 192.168.1.10"}
+{"instruction": "escanea 10.0.0.5 ocultando los puertos cerrados", "command": "nmap --open -sS 10.0.0.5"}
 {"instruction": "escanea los puertos UDP más comunes de 10.0.0.5", "command": "nmap -sU --top-ports 50 10.0.0.5"}
+{"instruction": "comprueba los servicios UDP en 192.168.1.10", "command": "nmap -sU 192.168.1.10"}
+{"instruction": "revisa si el DNS UDP en el puerto 53 está abierto en 10.0.0.5", "command": "nmap -sU -p 53 10.0.0.5"}
 {"instruction": "escaneo FIN sigiloso de 192.168.1.10", "command": "nmap -sF 192.168.1.10"}
 {"instruction": "escaneo NULL de 10.0.0.5", "command": "nmap -sN 10.0.0.5"}
 {"instruction": "escaneo Xmas de 192.168.1.10", "command": "nmap -sX 192.168.1.10"}
@@ -26,18 +63,27 @@
 {"instruction": "escaneo detallado y verboso de versiones de 10.0.0.5", "command": "nmap -sV -v 10.0.0.5"}
 {"instruction": "escanea 192.168.1.10 sin resolver nombres DNS", "command": "nmap -n -sS 192.168.1.10"}
 {"instruction": "escanea 10.0.0.5 y guarda el resultado en formato XML", "command": "nmap -sV -oX salida.xml 10.0.0.5"}
+{"instruction": "guarda el escaneo de 192.168.1.10 en un fichero de texto", "command": "nmap -sV -oN salida.txt 192.168.1.10"}
 {"instruction": "detecta versiones y sistema operativo de 192.168.1.10", "command": "nmap -sV -O 192.168.1.10"}
 {"instruction": "escaneo de versiones con scripts por defecto de scanme.nmap.org", "command": "nmap -sV -sC scanme.nmap.org"}
 {"instruction": "busca servidores web en la subred 10.0.0.0/24", "command": "nmap -p 80,443 10.0.0.0/24"}
+{"instruction": "localiza servidores SSH en 192.168.1.0/24", "command": "nmap -p 22 192.168.1.0/24"}
+{"instruction": "enumera servicios y SO de toda la subred 10.0.0.0/24", "command": "nmap -sV -O 10.0.0.0/24"}
+{"instruction": "localiza bases de datos MySQL en la red 192.168.1.0/24", "command": "nmap -p 3306 192.168.1.0/24"}
 {"instruction": "limita el escaneo de 192.168.1.10 a 100 paquetes por segundo", "command": "nmap --max-rate 100 -sS 192.168.1.10"}
-{"instruction": "escanea el rango de puertos del 1 al 1000 de 10.0.0.5", "command": "nmap -p 1-1000 10.0.0.5"}
-{"instruction": "comprueba si el puerto 3389 de RDP está abierto en 192.168.1.50", "command": "nmap -p 3389 192.168.1.50"}
-{"instruction": "detecta versiones de los servicios de base de datos en 10.0.0.5", "command": "nmap -p 3306,5432,1521 -sV 10.0.0.5"}
+{"instruction": "escanea 10.0.0.5 sin saturar la red", "command": "nmap --max-rate 50 10.0.0.5"}
+{"instruction": "escanea 10.0.0.0/24 con conexión TCP y timing moderado", "command": "nmap -sT -T3 10.0.0.0/24"}
 {"instruction": "busca vulnerabilidades conocidas en 10.0.0.5", "command": "nmap --script vuln 10.0.0.5"}
+{"instruction": "comprueba si 192.168.1.10 tiene vulnerabilidades", "command": "nmap --script vuln 192.168.1.10"}
+{"instruction": "haz un análisis de vulnerabilidades de scanme.nmap.org", "command": "nmap -sV --script vuln scanme.nmap.org"}
 {"instruction": "ejecuta scripts de explotación contra 192.168.1.10", "command": "nmap --script exploit 192.168.1.10"}
 {"instruction": "intenta fuerza bruta de credenciales SSH en 10.0.0.5", "command": "nmap -p 22 --script brute 10.0.0.5"}
+{"instruction": "prueba a romper por fuerza bruta la contraseña FTP de 192.168.1.10", "command": "nmap -p 21 --script brute 192.168.1.10"}
 {"instruction": "comprueba si 192.168.1.10 está infectado por malware", "command": "nmap --script malware 192.168.1.10"}
+{"instruction": "ejecuta scripts intrusivos sobre 10.0.0.5", "command": "nmap --script intrusive 10.0.0.5"}
+{"instruction": "prueba scripts de denegación de servicio contra 10.0.0.5", "command": "nmap --script dos 10.0.0.5"}
 {"instruction": "usa señuelos para ocultar el origen del escaneo de 10.0.0.5", "command": "nmap -D RND:5 10.0.0.5"}
+{"instruction": "escanea 192.168.1.10 camuflando mi IP con señuelos", "command": "nmap -D RND:10 192.168.1.10"}
 {"instruction": "falsea la IP de origen al escanear 192.168.1.10", "command": "nmap -S 10.0.0.99 192.168.1.10"}
 {"instruction": "fragmenta los paquetes para evadir el firewall de 10.0.0.5", "command": "nmap -f 10.0.0.5"}
 {"instruction": "usa el puerto de origen 53 para evadir filtros en 192.168.1.10", "command": "nmap --source-port 53 192.168.1.10"}
@@ -46,5 +92,9 @@
 {"instruction": "traza la ruta de red hasta 10.0.0.5 durante el escaneo", "command": "nmap --traceroute 10.0.0.5"}
 {"instruction": "descubre hosts con ping TCP SYN a puertos comunes en 10.0.0.0/24", "command": "nmap -PS22,80,443 -sn 10.0.0.0/24"}
 {"instruction": "falsea la dirección MAC al escanear 192.168.1.10", "command": "nmap --spoof-mac 0 192.168.1.10"}
-{"instruction": "ejecuta scripts intrusivos sobre 10.0.0.5", "command": "nmap --script intrusive 10.0.0.5"}
 {"instruction": "añade datos aleatorios a los paquetes enviados a 192.168.1.10", "command": "nmap --data-length 25 192.168.1.10"}
+{"instruction": "escanea evadiendo el IDS con fragmentación y señuelos en 10.0.0.5", "command": "nmap -f -D RND:5 10.0.0.5"}
+{"instruction": "usa ping ICMP echo para descubrir hosts en 10.0.0.0/24", "command": "nmap -PE -sn 10.0.0.0/24"}
+{"instruction": "escanea 192.168.1.10 a través de la interfaz de red eth0", "command": "nmap -e eth0 192.168.1.10"}
+{"instruction": "descubre hosts con ping TCP ACK en 10.0.0.0/24", "command": "nmap -PA80 -sn 10.0.0.0/24"}
+{"instruction": "haz un escaneo idle usando un zombie contra 10.0.0.5", "command": "nmap -sI 192.168.1.50 10.0.0.5"}
