@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -147,7 +148,15 @@ class SemanticIndex:
             )
             self._chroma_collection = self._chroma_client.get_or_create_collection(
                 name="corrections",
-                metadata={"description": "Correcciones del usuario para RAG"},
+                # ``hnsw:space: cosine`` es imprescindible: la métrica por
+                # defecto de ChromaDB es L2 (euclídea), incompatible con la
+                # conversión ``similarity = 1 - distancia`` que asume coseno
+                # en ``_chroma_results_to_hits``. Sin esto, todas las
+                # similitudes se recortan a 0 y ninguna supera el umbral.
+                metadata={
+                    "hnsw:space": "cosine",
+                    "description": "Correcciones del usuario para RAG",
+                },
             )
             self._using_chroma = True
             logger.info(
@@ -195,6 +204,11 @@ class SemanticIndex:
                     metadatas=[{
                         "command": example.command,
                         "timestamp": example.timestamp.isoformat(),
+                        # Chroma solo admite escalares: las listas de
+                        # requisitos se serializan separadas por comas.
+                        "tier": example.tier,
+                        "requires_flags": ",".join(example.requires_flags),
+                        "requires_nse": ",".join(example.requires_nse),
                     }],
                 )
                 return
@@ -215,10 +229,17 @@ class SemanticIndex:
                 continue
         return count
 
-    def query(self, instruction: str) -> list[SemanticHit]:
+    def query(
+        self,
+        instruction: str,
+        keep: Callable[[CorrectionExample], bool] | None = None,
+    ) -> list[SemanticHit]:
         """Devuelve las correcciones más similares a la instrucción.
 
-        Aplica el top_k y luego filtra por umbral de similitud.
+        Recupera un conjunto de candidatos mayor que ``top_k``, aplica el
+        predicado opcional ``keep`` (para filtrar por configuración activa,
+        p.\\,ej. solo ejemplos cuyos requisitos están permitidos), filtra
+        por el umbral de similitud y, finalmente, recorta a ``top_k``.
         """
         if not instruction or not instruction.strip():
             return []
@@ -228,22 +249,28 @@ class SemanticIndex:
             logger.warning("Embedding de la consulta falló (%s).", e)
             return []
 
+        # Pool amplio para que el filtrado por configuración no agote los
+        # resultados antes de aplicar el top_k.
+        pool = max(self.top_k * 5, 20)
         hits: list[SemanticHit] = []
         if self._using_chroma:
             try:
                 results = self._chroma_collection.query(
                     query_embeddings=[query_vec],
-                    n_results=self.top_k,
+                    n_results=pool,
                 )
                 hits = self._chroma_results_to_hits(results)
             except Exception as e:  # noqa: BLE001
                 logger.warning("Chroma query falló (%s); fallback memoria.", e)
-                hits = self._backend.query(query_vec, self.top_k)
+                hits = self._backend.query(query_vec, pool)
         else:
-            hits = self._backend.query(query_vec, self.top_k)
+            hits = self._backend.query(query_vec, pool)
 
-        # Filtrado por umbral
-        return [h for h in hits if h.similarity >= self.min_similarity]
+        if keep is not None:
+            hits = [h for h in hits if keep(h.example)]
+        # Filtrado por umbral y recorte a top_k
+        hits = [h for h in hits if h.similarity >= self.min_similarity]
+        return hits[: self.top_k]
 
     def clear(self) -> None:
         """Vacía el índice."""
@@ -301,6 +328,13 @@ class SemanticIndex:
                     instruction=doc,
                     command=meta.get("command", ""),
                     timestamp=datetime.fromisoformat(meta.get("timestamp")),
+                    tier=meta.get("tier", "default"),
+                    requires_flags=tuple(
+                        f for f in meta.get("requires_flags", "").split(",") if f
+                    ),
+                    requires_nse=tuple(
+                        c for c in meta.get("requires_nse", "").split(",") if c
+                    ),
                 )
             except (TypeError, ValueError):
                 continue
