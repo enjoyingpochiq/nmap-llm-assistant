@@ -134,6 +134,21 @@ def main() -> int:
                 f"[dim]RAG semántico activo "
                 f"({backend}, {len(semantic_index)} entradas).[/dim]"
             )
+            # Auto-siembra del corpus semilla la primera vez (índice
+            # vacío) para resolver el arranque en frío del RAG.
+            if len(semantic_index) == 0:
+                from nmap_assistant.rag.seed import (
+                    default_seed_path,
+                    load_seed_corpus,
+                )
+                seeded = load_seed_corpus(
+                    semantic_index, default_seed_path(), only_if_empty=True
+                )
+                if seeded:
+                    console.print(
+                        f"[dim]Corpus semilla del RAG cargado: "
+                        f"{seeded} ejemplos.[/dim]"
+                    )
             if backend == "memory":
                 console.print(
                     "[yellow]ChromaDB no está instalado.[/yellow] "
