@@ -16,6 +16,8 @@ try:
 except ImportError:  # pragma: no cover
     pass
 
+import ipaddress
+import socket
 from pathlib import Path
 
 from rich.console import Console
@@ -1053,16 +1055,83 @@ class InteractiveCLI:
                 "[bold yellow]⚠ Este comando requiere privilegios de "
                 "superusuario.[/bold yellow]"
             )
-        # Comprobar si hay hostnames sin resolver (is_public es None)
-        if any(t.is_public is None for t in validation.targets):
+        # Hostnames sin resolver (is_public es None): intentamos una
+        # resolución DNS *best-effort* SÓLO para reforzar el aviso. No
+        # interviene en la decisión de aceptar/rechazar (ya tomada por el
+        # validador sin red), por lo que el TOCTOU no es explotable: en el
+        # peor caso el aviso es impreciso, nunca se ejecuta algo denegado.
+        unresolved = [
+            t for t in validation.targets
+            if t.is_public is None and t.is_valid_target
+        ]
+        verdicts = {t.raw: self._resolve_hostname_publicity(t.raw) for t in unresolved}
+
+        if any(v == "public" for v in verdicts.values()):
+            # El dominio resuelve a una IP pública: mismo encuadre legal que
+            # para una IP pública literal (doble confirmación).
+            self._console.print("\n".join(details))
+            self._console.print()
+            self._console.print(
+                Panel(
+                    "[bold red]⚠ ATENCIÓN:[/bold red] el dominio indicado "
+                    "resuelve a una dirección [bold]pública[/bold].\n\n"
+                    "El escaneo de redes públicas sin autorización del "
+                    "propietario puede [bold]constituir una infracción "
+                    "legal[/bold] en muchas jurisdicciones. Asegúrate de tener "
+                    "autorización explícita antes de proceder.",
+                    title="[bold red]Objetivo público detectado (por DNS)[/bold red]",
+                    border_style="red",
+                )
+            )
+            return Confirm.ask(
+                "[bold]¿Tienes autorización y deseas continuar?[/bold]",
+                default=False,
+            )
+
+        if any(v is None for v in verdicts.values()):
+            # No se pudo resolver: se mantiene el aviso conservador.
             details.append(
                 "[bold yellow]⚠ El comando incluye un dominio/hostname sin resolver. "
                 "Asegúrate de tener autorización si apunta a una IP pública.[/bold yellow]"
+            )
+        elif verdicts:
+            # Resolvió y ninguna IP es pública.
+            details.append(
+                "[dim]El dominio resuelve a una dirección privada.[/dim]"
             )
 
         self._console.print("\n".join(details))
         self._console.print()
         return Confirm.ask("¿Ejecutar este comando?", default=False)
+
+    @staticmethod
+    def _resolve_hostname_publicity(hostname: str) -> str | None:
+        """Resuelve un hostname *best-effort* para reforzar el aviso.
+
+        La resolución NO decide si el comando se acepta o rechaza (eso lo hace
+        el validador de forma determinista y sin red); sólo sirve para elevar
+        el nivel de advertencia mostrado al operador antes de confirmar.
+
+        Returns:
+            "public"  si alguna IP resuelta es global (pública),
+            "private" si resuelve y ninguna IP resuelta es pública,
+            None      si la resolución DNS falla (se mantiene el aviso por
+                      defecto).
+        """
+        try:
+            infos = socket.getaddrinfo(hostname, None)
+        except (socket.gaierror, OSError, UnicodeError):
+            return None
+        addresses = {info[4][0] for info in infos}
+        if not addresses:
+            return None
+        for addr in addresses:
+            try:
+                if ipaddress.ip_address(addr).is_global:
+                    return "public"
+            except ValueError:
+                continue
+        return "private"
 
     # ─── Autorización de objetivo público ────────────────────
     def _authorize_public_target(self, generation: GenerationOutcome) -> bool:
