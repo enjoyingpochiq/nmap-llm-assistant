@@ -26,7 +26,13 @@ class EmbeddingsError(Exception):
 
 
 class OllamaEmbeddingsClient:
-    """Cliente HTTP minimalista para ``/api/embeddings`` de Ollama.
+    """Cliente HTTP minimalista para la API de embeddings de Ollama.
+
+    Usa el endpoint moderno ``/api/embed`` (Ollama >= 0.2) y cae al
+    legado ``/api/embeddings`` si el servidor devuelve 404 (algunos
+    builds antiguos sólo exponen el antiguo, y algunos modelos
+    recientes -- p.\\ ej.\\ mxbai-embed-large -- sólo responden al
+    nuevo).
 
     Args:
         host: URL base del servidor Ollama.
@@ -48,6 +54,13 @@ class OllamaEmbeddingsClient:
         self.timeout = timeout
         self.keep_alive = keep_alive
 
+    def _post(self, path: str, payload: dict) -> httpx.Response:
+        return httpx.post(
+            f"{self.host}{path}",
+            json=payload,
+            timeout=self.timeout,
+        )
+
     def embed(self, text: str) -> list[float]:
         """Calcula el embedding de un texto.
 
@@ -62,17 +75,23 @@ class OllamaEmbeddingsClient:
         if not text or not text.strip():
             raise EmbeddingsError("Texto vacío; no se puede generar embedding.")
 
-        payload = {
+        # Endpoint moderno: /api/embed con clave "input" y respuesta
+        # {"embeddings": [[...]]}.
+        modern_payload = {
             "model": self.model,
-            "prompt": text,
+            "input": text,
             "keep_alive": self.keep_alive,
         }
         try:
-            response = httpx.post(
-                f"{self.host}/api/embeddings",
-                json=payload,
-                timeout=self.timeout,
-            )
+            response = self._post("/api/embed", modern_payload)
+            if response.status_code == 404:
+                # Fallback al endpoint legado.
+                legacy_payload = {
+                    "model": self.model,
+                    "prompt": text,
+                    "keep_alive": self.keep_alive,
+                }
+                response = self._post("/api/embeddings", legacy_payload)
             response.raise_for_status()
         except httpx.HTTPError as e:
             raise EmbeddingsError(f"Error de red al obtener embeddings: {e}") from e
@@ -82,8 +101,16 @@ class OllamaEmbeddingsClient:
         except ValueError as e:
             raise EmbeddingsError(f"Respuesta no JSON: {e}") from e
 
-        vector = data.get("embedding")
-        if not isinstance(vector, list) or not vector:
+        # Modern: {"embeddings": [[...]]}. Legacy: {"embedding": [...]}.
+        vector: list | None = None
+        if isinstance(data.get("embeddings"), list) and data["embeddings"]:
+            first = data["embeddings"][0]
+            if isinstance(first, list):
+                vector = first
+        if vector is None and isinstance(data.get("embedding"), list):
+            vector = data["embedding"]
+
+        if not vector:
             raise EmbeddingsError(
                 "El servidor no devolvió un embedding válido."
             )
@@ -110,8 +137,9 @@ class OllamaEmbeddingsClient:
     def embed_batch(self, texts: list[str]) -> list[list[float]]:
         """Calcula embeddings para una lista de textos.
 
-        Ollama no expone batch nativo en /api/embeddings, así que las
-        peticiones se hacen secuencialmente. En GPU el coste por
+        Aunque ``/api/embed`` admite enviar varios textos en una sola
+        petición, mantenemos el bucle secuencial por simplicidad y
+        compatibilidad con el endpoint legado. En GPU el coste por
         embedding es bajo (50-200 ms), así que un batch de 20-30
         instrucciones se procesa en pocos segundos.
         """
