@@ -49,17 +49,35 @@ DEFAULT_MAX_EXAMPLES = 3
 
 @dataclass(frozen=True)
 class CorrectionExample:
-    """Par instrucción-comando aportado por el usuario como corrección."""
+    """Par instrucción-comando aportado por el usuario o por el corpus semilla.
+
+    Los campos ``tier`` y ``requires_*`` describen las exigencias de
+    seguridad del comando y los usa el RAG para inyectar como ejemplo
+    sólo lo que la configuración activa permite:
+
+    - ``tier``: "default" si el comando es válido con la configuración por
+      defecto, o "extended" si emplea flags o categorías NSE que deben
+      habilitarse explícitamente.
+    - ``requires_flags`` / ``requires_nse``: los flags y categorías NSE
+      que no están en la lista blanca por defecto y que habría que
+      autorizar para que el comando se ejecute.
+    """
 
     instruction: str
     command: str
     timestamp: datetime
+    tier: str = "default"
+    requires_flags: tuple[str, ...] = ()
+    requires_nse: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         return {
             "instruction": self.instruction,
             "command": self.command,
             "timestamp": self.timestamp.isoformat(),
+            "tier": self.tier,
+            "requires_flags": list(self.requires_flags),
+            "requires_nse": list(self.requires_nse),
         }
 
     @classmethod
@@ -68,6 +86,9 @@ class CorrectionExample:
             instruction=data["instruction"],
             command=data["command"],
             timestamp=datetime.fromisoformat(data["timestamp"]),
+            tier=data.get("tier", "default"),
+            requires_flags=tuple(data.get("requires_flags", ())),
+            requires_nse=tuple(data.get("requires_nse", ())),
         )
 
 
