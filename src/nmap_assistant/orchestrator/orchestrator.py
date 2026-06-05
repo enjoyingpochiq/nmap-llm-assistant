@@ -410,6 +410,20 @@ class Orchestrator:
         get_collector().record_generation_rejected()
         return outcome
 
+    def _example_permitted(self, example: CorrectionExample) -> bool:
+        """True si los requisitos del ejemplo están permitidos por la
+        configuración activa (flags y categorías NSE).
+
+        Permite mantener en el corpus ejemplos avanzados (tier
+        "extended") pero inyectarlos como few-shot solo cuando el
+        operador ha habilitado lo que necesitan.
+        """
+        cfg = self._config
+        return (
+            all(f in cfg.allowed_flags for f in example.requires_flags)
+            and all(c in cfg.allowed_nse_categories for c in example.requires_nse)
+        )
+
     def _build_augmented_context(self, instruction: str = "") -> str:
         """Construye el contexto del LLM combinando feedback e historial.
 
@@ -426,7 +440,13 @@ class Orchestrator:
 
         # Bloque de ejemplos few-shot
         if self._semantic_index is not None and instruction:
-            hits = self._semantic_index.query(instruction)
+            # Filtrado config-aware: solo se inyectan ejemplos cuyos
+            # requisitos (flags/categorías NSE) están permitidos por la
+            # configuración activa, para no enseñar al modelo a emitir
+            # opciones que el validador bloquearía.
+            hits = self._semantic_index.query(
+                instruction, keep=self._example_permitted
+            )
             get_collector().record_rag_query(useful=bool(hits))
             block = build_semantic_fewshot_block(hits)
             if block:
