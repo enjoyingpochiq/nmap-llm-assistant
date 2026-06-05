@@ -1,29 +1,20 @@
 """Caché exacta de generaciones de comandos.
 
-Evita llamadas innecesarias al LLM cuando el usuario repite una
-instrucción que ya generó un comando válido durante la sesión. Es un
-mecanismo simple por memorización: clave = instrucción normalizada,
-valor = último comando válido que se generó para esa instrucción.
+Evita llamadas innecesarias al LLM cuando el usuario repite una instrucción que ya generó un comando válido durante la sesión. Es un
+mecanismo simple por memorización: clave = instrucción normalizada, valor = último comando válido que se generó para esa instrucción.
 
 Decisiones de diseño:
 
-- Persistencia OPCIONAL en disco entre sesiones. Permite que las
-  generaciones cacheadas sobrevivan al reinicio del contenedor, lo que
-  multiplica el beneficio en hardware CPU-only donde cada generación
-  cuesta 30-90 s. La invalidación se hace por hash de la configuración
-  de seguridad relevante (flags permitidos, redes); si cambia, la caché
-  se considera obsoleta y se ignora.
+- Persistencia OPCIONAL en disco entre sesiones. Permite que las generaciones cacheadas sobrevivan al reinicio del contenedor, lo que
+  multiplica el beneficio en hardware CPU-only donde cada generación cuesta 30-90 s. La invalidación se hace por hash de la configuración
+  de seguridad relevante (flags permitidos, redes); si cambia, la caché se considera obsoleta y se ignora.
 
-- La normalización de la clave es deliberadamente conservadora: se
-  recortan espacios y se pasa a minúsculas, pero NO se normaliza
-  semánticamente. "escanea localhost" y "escanéame localhost" se
-  consideran distintos. Esto es intencional: la caché semántica con
-  embeddings es un componente aparte (solo perfil GPU).
+- La normalización de la clave es deliberadamente conservadora: se recortan espacios y se pasa a minúsculas, pero NO se normaliza semánticamente.
+ "escanea localhost" y "escanéame localhost" se consideran distintos. Esto es intencional: la caché semántica con embeddings es un componente 
+ aparte (solo perfil GPU).
 
-- Cuando la caché impacta, el comando devuelto todavía pasa por el
-  validador. La caché ahorra inferencia LLM, NO seguridad: si la
-  configuración cambió de modo que un comando antes válido ahora no lo
-  es, el validador lo rechazará igual.
+- Cuando la caché impacta, el comando devuelto todavía pasa por el validador. La caché ahorra inferencia LLM, NO seguridad: si la configuración 
+  cambió de modo que un comando antes válido ahora no lo es, el validador lo rechazará igual.
 """
 
 from __future__ import annotations
@@ -81,14 +72,14 @@ class CommandCache:
     persistence_path: Path | None = None
     config_fingerprint: str = ""
 
-    # ── Estado interno (no parámetros) ──
+    # Estado interno (no parámetros)
     _entries: dict[str, _CacheEntry] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.persistence_path is not None:
             self._load_from_disk()
 
-    # ─── API pública ─────────────────────────────────────────
+    # API pública
     def lookup(self, instruction: str) -> CacheHit | None:
         """Busca un comando cacheado para la instrucción dada.
 
@@ -151,7 +142,7 @@ class CommandCache:
             "config_fingerprint": self.config_fingerprint,
         }
 
-    # ─── Internos ────────────────────────────────────────────
+    # Internos
     @staticmethod
     def _normalize(instruction: str) -> str:
         """Normalización conservadora: trim + lower + colapso de espacios."""
